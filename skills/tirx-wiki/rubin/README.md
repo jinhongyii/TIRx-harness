@@ -1,29 +1,43 @@
 # Rubin (SM107) features in TIRx
 
-Rubin (VR200, compute capability 10.7, `sm_107a` / `sm_107f`) adds hardware
-features beyond Blackwell (SM100). The PTX ISA lists the new instructions but
-not what they are for. This section maps each feature, grouped by what it
-optimizes, to:
+Rubin (VR200, compute capability 10.7, targets `sm_107a` / `sm_107f`) adds
+hardware features on top of Blackwell (SM100). The PTX ISA says what each new
+instruction does, but not what it is for. This page explains each feature
+from first principles, in four parts:
 
-- the bottleneck it relieves;
-- when it pays off and when it does not;
-- how to write it in TIRx;
-- a runnable representative kernel in [kernels/](kernels/), checked by
-  Synccheck, Racecheck and NumSim, and on a VR200 GPU.
+- **Problem**: which cost exists without the feature;
+- **Saves**: what the feature removes, such as bytes, round trips, fences,
+  instructions or registers;
+- **Speeds up**: which part of a kernel gets faster as a result;
+- **Needs / no gain when**: the preconditions, and when the feature buys
+  nothing.
 
-The benefit claims follow from each mechanism. They have not been measured
-yet, so mark them `[VERIFY]` until a VR200 microbenchmark backs them. The
-per-group check results and open issues are in [findings/](findings/), and
-the current status is in [STATUS.md](STATUS.md).
+Each entry also gives the TIRx spelling and links to a runnable kernel in
+[kernels/](kernels/). [STATUS.md](STATUS.md) records what TIRx and the
+TIRx-harness checkers do with each kernel, and [findings/](findings/) has the
+per-kernel detail.
 
-| Group | Optimizes | Features |
+The mechanisms come from the PTX ISA 9.5 and the CUDA Programming Guide.
+Performance effects are reasoned from the mechanism and not yet measured;
+treat them as `[VERIFY]` until a VR200 microbenchmark backs them.
+
+> **Scope.** This page covers features that matter inside one GPU.
+> `fabric.*` and `multimem.*` (multi-GPU) are out of scope. `tcgen05.shift`,
+> `.ashift`, `kind::i8` and `K=96` already exist on SM100/SM103 and are not
+> Rubin features, although [kernels/g2_conv_ashift.py](kernels/g2_conv_ashift.py)
+> exercises shift on SM107. A few PTX 9.4/9.5 additions also work on older
+> targets; these are marked *(not SM107-only)*.
+
+## Feature map
+
+| Group | What it optimizes | Features |
 |---|---|---|
-| [G1](#g1-larger-on-chip-working-set) | On-chip capacity | Oversized shared memory (up to 327KB), larger TMEM |
-| [G2](#g2-tensor-core-effective-throughput) | Tensor core operand bandwidth and format | UE5M3 block scale, `collector::b`, `kind::ti16`, LUT-B, sparse/`spcompress`, `tcgen05.shift` |
-| [G3](#g3-non-mma-compute-throughput) | Softmax, epilogue and quantization ALU work | Packed `f32x2`/int ops, new `cvt` forms, `sin/cos .2pi` |
-| [G4](#g4-data-movement-efficiency) | Data-movement issue cost and L2 behavior | TMA instruction-level override, `multicast::cluster::32b`, `alloc_class`, L2 priority and prefetch |
-| [G5](#g5-synchronization-latency-and-kernel-hand-off) | Synchronization latency | TMA validity report ("hardware Lamport"), PTX 9.5 fences/waits, PDL |
-| [G6](#g6-topology-aware-placement) | Multi-die locality | Locality domains, per-CTA memory |
+| [G1](#g1-larger-on-chip-working-set) | On-chip capacity | [Oversized shared memory](#oversized-shared-memory-327kb-per-block), [576-column TMEM and `.exclusive` alloc](#576-column-tmem-and-exclusive-allocation) |
+| [G2](#g2-tensor-core-operand-supply-and-formats) | Operand bandwidth and number formats of the tensor core | [`collector::b`](#collector-buffer-for-b-collectorb), [early A release on commit](#early-release-of-a-tcgen05commitsync_restrictsharedreadmmaa), [LUT-B decompression](#codebook-weights-decompresslutb), [UE5M3 scale](#ue5m3-scale-factors), [`kind::ti16`](#wider-integer-mma-kindti16), [`spcompress`](#structured-sparsity-compression-spcompress--spdecompress) |
+| [G3](#g3-non-mma-arithmetic) | Softmax, epilogue, quantization and RoPE arithmetic | [Mixed-precision packed math](#mixed-precision-packed-arithmetic), [packed int8/int16](#packed-int8int16-arithmetic-and-compare), [scaled `cvt`](#scaled-conversion-cvtscaledn1ue8m0), [new `cvt` formats and modes](#new-conversion-formats-and-modes-ue5m3x2-rz-pzo), [`sin/cos .2pi`](#sincos-2pi), [`.noftz` reductions](#noftz-f32-atomics-and-reductions) |
+| [G4](#g4-data-movement) | TMA issue cost, L2 traffic and cache residency | [TMA override](#tma-instruction-level-override), [`multicast::cluster::32b`](#32-bit-multicast-mask-multicastcluster32b), [`im2col_no_offs::w`](#im2col-stores-im2col_no_offsw), [`alloc_class`](#tensormap-allocation-class-alloc_class), [L2 priority controls](#l2-priority-controls-eviction_priority-on-bulk-prefetch-applypriority), [`prefetch .valid_addr`](#safe-l1-prefetch-prefetchvalid_addr-l132b), [`ld.proxy::readonly`](#read-only-proxy-loads-ldproxyreadonly) |
+| [G5](#g5-synchronization-and-hand-off) | Synchronization latency | [TMA validity report](#tma-validity-report-hardware-lamport), [read-only release fence](#read-only-release-to-the-async-proxy), [alias acquire/release fences](#one-sided-alias-fences), [restricted bulk wait](#restricted-bulk-wait-wait_groupsync_restrictproxyasync) |
+| [G6](#g6-placement) | Placement on a multi-die GPU | [Locality domains](#locality-domains), [per-CTA memory](#per-cta-global-memory) |
 
 ## Run the kernels
 
@@ -35,238 +49,609 @@ PYTHONPATH=$PWD/tools python skills/tirx-wiki/rubin/run_checks.py G2 --gpu   # o
 ```
 
 Each case is a `RubinCase` ([kernels/case.py](kernels/case.py)) with an
-independent NumPy reference. Without `--gpu`, the runner reports the
-Synccheck and Racecheck verdicts and compares NumSim against the reference.
-With `--gpu`, it also runs the kernel on the device and compares the GPU
-output with both the reference and NumSim. The GPU path imports
-`tools/tests/numsim/microtests/harness.py`.
+independent NumPy reference. The runner always runs Synccheck, Racecheck
+and NumSim, and compares NumSim against the reference. With `--gpu`, it also
+runs the kernel on the device, compares the GPU result against both the
+reference and NumSim, and runs each case in its own process.
+
+---
 
 ## G1 Larger on-chip working set
 
-**Features.** Shared memory per block grows from 227KB to 327KB when the
-kernel uses dynamic smem and opts in through the oversized mode. TMEM grows
-from 512 to 576 columns; using all 576 requires `tcgen05.alloc.exclusive`.
+Most tile-pipelined kernels size two things from on-chip capacity:
 
-**Bottleneck relieved.** Pipelines limited by on-chip capacity:
-- not enough TMA stages in flight to hide HBM latency;
-- tiles too small to reuse operands along K;
-- accumulator width capped by 512 TMEM columns, e.g. N=576 on one CTA, or an
-  accumulator plus a TMEM-resident scale or second accumulator.
+- **How many stages are in flight.** To hide memory latency, bytes in flight
+  per SM must reach bandwidth × latency.
+- **How large a tile is.** A larger tile reuses each loaded byte for more
+  FLOPs.
 
-**When it helps.** The kernel is latency- or occupancy-bound with 1 CTA/SM,
-and the stage count or tile width is set by smem/TMEM capacity. Typical
-cases: deep GEMV/GEMM rings, attention with large head dimension, or a
-second accumulator for ping-pong epilogues.
+Rubin raises both limits.
 
-**When it does not.** Kernels that run 2+ CTAs/SM (the oversized block takes
-the whole SM), kernels that are already bandwidth-saturated with the current
-stage count, and static smem (ptxas caps it at 227KB).
+### Oversized shared memory (327KB per block)
+*CC 10.7, CUDA Programming Guide compute-capabilities table. Kernel:
+[g1_oversized_smem.py](kernels/g1_oversized_smem.py).*
 
-**TIRx.**
-```python
-T.device_entry(launch=T.cuda.LaunchConfig(grid=..., block=...,
-    dynamic_smem_bytes=321 * 1024, shared_memory_mode="allow_oversized"))  # or "prefer_oversized"
-buf = T.alloc_tensor(ty_args=[T.Tensor((n,), "float32", scope="shared.dyn")])
-# TMEM: T.ptx.tcgen05.alloc ... .exclusive with 576 columns (see kernels/g1_tmem576.py)
-```
-- The runtime must be built against CUDA >= 13.4 headers; the PyPI 0.1.0
-  wheel is built with 13.1 and silently drops the mode.
-- Without a mode, TIRx accepts more than 227KB only with a cluster launch
-  (`cluster=1` works).
-- An MMA operand at or above 256KB in smem needs the SM107 15-bit descriptor
-  start field. `T.cuda.tcgen05.encode_matrix_descriptor` writes only 14 bits.
+- **Problem.** On SM100 a block gets at most 227KB of shared memory. A
+  pipeline whose stage is 32–64KB fits only 3–7 stages. If that is fewer
+  than bandwidth × latency requires, the consumer stalls on every refill.
+  Tile sizes face the same cap.
+- **Saves.** Nothing is removed; the limit moves. SM107 has 328KB of shared
+  memory per SM, and one block may use up to 327KB of it. That is about 44%
+  more bytes for stages or larger tiles.
+- **Speeds up.**
+  - Latency-bound streaming loops such as GEMV, decode attention and
+    weight-streaming GEMM: more stages keep more requests in flight.
+  - Reuse-bound tiles: a larger tile does more FLOPs per byte loaded.
+  - Kernels that need a large, smem-resident operand, such as attention
+    with a large head dimension or a large K-panel.
+- **Needs / no gain when.**
+  - A 327KB block takes the whole SM's shared memory, so the design must be
+    one CTA per SM.
+  - It needs dynamic shared memory and an explicit opt-in:
+    `cudaSharedMemoryModeAllowOversizedSharedMemory`, through the function
+    or launch attribute.
+  - No gain if the kernel already saturates bandwidth with fewer stages, if
+    it relies on 2+ CTAs/SM for latency hiding, or if its data is in static
+    shared memory (ptxas caps that at 227KB).
+  - The unified L1/shared storage is finite, so taking more shared memory
+    leaves less L1 `[VERIFY]`.
+- **TIRx.**
+  ```python
+  T.device_entry(launch=T.cuda.LaunchConfig(grid=..., block=...,
+      dynamic_smem_bytes=321 * 1024, shared_memory_mode="allow_oversized"))  # or "prefer_oversized"
+  buf = T.alloc_tensor(ty_args=[T.Tensor((n,), "float32", scope="shared.dyn")])
+  ```
+  - The TIRx CUDA runtime must be built against CUDA ≥ 13.4 headers. The
+    PyPI 0.1.0 wheel is built with 13.1 and drops the mode.
+  - A tcgen05 operand placed at or above 256KB needs the SM107 15-bit
+    descriptor start field; see STATUS S4/S5.
 
-**Kernels.** [g1_oversized_smem.py](kernels/g1_oversized_smem.py) is a
-10-stage x 32KB TMA ring GEMV. [g1_tmem576.py](kernels/g1_tmem576.py) is a
-128x576 wide-N GEMM with a 296KB smem arena.
+### 576-column TMEM and exclusive allocation
+*`tcgen05.alloc.exclusive`, sm_107f, PTX 9.4 (§9.7.18.7.1). Kernel:
+[g1_tmem576.py](kernels/g1_tmem576.py).*
 
-## G2 Tensor core effective throughput
+- **Problem.**
+  - Tensor memory holds the MMA accumulators, scale factors and A operands.
+  - On SM100, an allocation is a power of two up to 512 columns. A
+    128×N fp32 accumulator uses N columns, so N is capped at 512 per CTA.
+  - Non-power-of-two needs waste space: an accumulator plus one scale buffer
+    can round up to the next power of two.
+- **Saves.**
+  - The `.exclusive` allocation removes the power-of-two rule: any multiple
+    of 32 columns, up to 576 on sm_107f.
+  - It makes 64 more columns usable, and avoids losing columns to rounding.
+- **Speeds up.**
+  - Wider N tiles per CTA: fewer CTAs share the same A, so A is re-read
+    from L2/HBM fewer times.
+  - Room for an extra TMEM-resident buffer next to a full-width
+    accumulator, such as scale factors, a TMEM A operand, or a ping-pong
+    second accumulator that lets the epilogue overlap the next tile's MMA.
+- **Needs / no gain when.**
+  - Exclusive means the CTA owns that TMEM; it cannot be shared with a
+    co-resident CTA. This fits a one-CTA-per-SM design.
+  - No gain when the tile already fits in ≤ 512 power-of-two columns.
+- **TIRx.** `T.ptx.tcgen05.alloc` / `dealloc` with the `.exclusive` qualifier
+  (see the kernel). A non-exclusive allocation above 512 columns is rejected
+  by the checkers and is an illegal instruction on the GPU.
 
-**Features.** Several new tensor core options:
-- UE5M3 block-scale factors (`kind::mxf4nvf4.block_scale.block16`, set in idesc);
-- `collector::b::{fill,use,lastuse}`;
-- `kind::ti16` (int16 sparse);
-- `decompress::lut::b` (codebook weights);
-- `tcgen05.ld.spcompress`;
-- `.ashift` / `tcgen05.shift`.
+---
 
-**Bottleneck relieved.** When the MMA is limited by operand delivery rather
-than math:
-- `collector::b` keeps B in the collector across consecutive MMAs, so the
-  smem read port serves A only;
-- LUT-B and sparse forms move fewer weight bytes per useful MAC;
-- UE5M3 gives NVFP4 scales finer resolution than UE8M0 at the same storage,
-  so it is an accuracy lever rather than a speed lever;
-- `spcompress` produces 2:4-compressed outputs directly in the epilogue,
-  feeding the next sparse layer without an extra pass;
-- `.ashift` / `shift` advance accumulator or operand rows in TMEM. This gives
-  convolution and sliding-window kernels their row offset without reloading
-  operands.
+## G2 Tensor core operand supply and formats
 
-**When it helps.**
-- `collector::b`: several M sub-tiles or MMAs reuse one B.
-- LUT-B / sparse / ti16: weights are low-bit or 2:4-sparse, and the kernel
-  is weight-bandwidth bound, as in decode GEMMs.
-- shift: implicit-GEMM convolution, or a banded/sliding-window computation.
+Once a tensor core is fast enough, an MMA is often limited by how fast it
+can be fed. The limits are shared-memory read bandwidth, weight bytes from
+HBM, and the smem slot cycle. These features cut bytes per useful MAC, or
+free buffers sooner.
 
-**When it does not.** When the kernel is compute-bound with dense bf16/fp8,
-when B is not reused, or when the accuracy budget rules out codebook or
-sparse weights.
+### Collector buffer for B (`collector::b`)
+*`tcgen05.mma ... .collector::b::{fill,use,lastuse,discard}`, sm_107f, PTX
+9.4. SM100 has this only for A. Kernel:
+[g2_blockscaled_ue5m3.py](kernels/g2_blockscaled_ue5m3.py).*
 
-**TIRx.** These are `T.ptx.tcgen05.mma(...)` qualifier chains, plus idesc
-bits for the scale format. See the kernels for exact spellings. `.ashift`
-currently also requires a `collector::b` qualifier; `.collector::b::discard`
-works as a workaround.
+- **Problem.** Every `tcgen05.mma` reads its B operand from shared memory.
+  When consecutive MMAs use the same B tile, such as two M-subtiles against
+  one B, or a TMEM-resident A against a fixed B, the same bytes are read
+  from smem again for each MMA.
+- **Saves.**
+  - `fill` reads B once into the tensor core's collector buffer. Later
+    `use` / `lastuse` MMAs read it from there, so smem reads of B drop from
+    n to 1 per reuse run.
+  - If A also comes from TMEM, the reusing MMAs make no smem reads at all.
+- **Speeds up.**
+  - MMAs that are bound by smem read bandwidth rather than math: small-M
+    tiles, low-precision kinds with high MAC rates, and B-stationary loops.
+  - The freed smem bandwidth also serves concurrent TMA writes and epilogue
+    traffic.
+- **Needs / no gain when.**
+  - The reuse must be back-to-back in issue order, with no MMA using a
+    different B in between.
+  - The programmer guarantees the collector still holds the right B; the
+    hardware does not check it.
+  - No gain for large-tile dense GEMMs that are math-bound.
+- **TIRx.** A qualifier on `T.ptx.tcgen05.mma`. The kernel issues the same
+  GEMM with and without the collector and gets an identical result.
 
-**Kernels.**
-- [g2_blockscaled_ue5m3.py](kernels/g2_blockscaled_ue5m3.py): an NVFP4 GEMM
-  with UE5M3 scales and collector::b, run with and without the collector.
-- [g2_conv_ashift.py](kernels/g2_conv_ashift.py): a 1-D convolution with
-  ashift and shift.
-- [g2_lut_b_spcompress.py](kernels/g2_lut_b_spcompress.py): a codebook GEMM
-  with a spcompress epilogue.
-- [g2_sparse_ti16.py](kernels/g2_sparse_ti16.py): a sparse ti16 GEMM.
+### Early release of A (`tcgen05.commit.sync_restrict::shared::read::mma::a`)
+*sm_107f, PTX 9.4. No dedicated kernel yet.*
 
-## G3 Non-MMA compute throughput
+- **Problem.** A `tcgen05.commit` arrives on the mbarrier only when the prior
+  MMAs complete. The producer cannot refill the A smem slot until then,
+  even though the MMA finished reading A much earlier.
+- **Saves.** This variant arrives as soon as the prior MMAs have read A from
+  shared memory, so the time between "A read" and "MMA done" no longer
+  holds the slot.
+- **Speeds up.** The ring cycle of the A buffer: the next A load can start
+  earlier, so fewer stages hide the same latency, or the same stages hide
+  more `[VERIFY]`.
+- **Needs / no gain when.**
+  - It does not signal MMA completion; a separate commit is still needed
+    before reading the accumulator.
+  - Useless when A lives in TMEM, or when the ring already has enough slack.
 
-**Features.** New arithmetic and conversion instructions:
-- packed `fma/add/mul .f32x2`, including mixed-precision forms
-  (`fma.rn.f32x2.bf16x2.f32x2.f32x2`, `add.rz.bf16x2.f32x2.f32x2`, ...);
-- sm_107f packed int8/int16 `add/sub/min/max(.relu)/neg`;
-- `cvt` with `scaled::n1::ue8m0` (MX quantization in one instruction), and
-  with `ue5m3x2`, `.rz`/`.rp` to FP8/FP4, and `.pzo`;
-- `sin/cos.approx.2pi`.
+### Codebook weights (`decompress::lut::b`)
+*`tcgen05.mma.kind::f8f6f4.decompress::lut::b`, sm_107f, PTX 9.4. Kernel:
+[g2_lut_b_spcompress.py](kernels/g2_lut_b_spcompress.py).*
 
-**Bottleneck relieved.** Once the tensor core gets faster, the per-element
-FP32 work becomes the critical path: softmax, the scale/shift epilogue,
-quantize/dequantize, and RoPE. Specifically:
-- packed f32x2 halves the instruction count of that work;
-- the scaled `cvt` folds the scale multiply and the conversion into one
-  instruction;
-- `.2pi` removes the multiply by 2π, together with its rounding error, when
-  angles are kept in turns;
-- packed int8 ops vectorize int8 residual and clamp epilogues.
+- **Problem.**
+  - With weights quantized to a small codebook (e.g. 3-bit indices into 8
+    FP8 values), SM100 must expand indices to FP8 in registers or smem
+    before the MMA.
+  - That expansion costs ALU work, extra smem writes and reads, and FP8-size
+    smem space.
+- **Saves.**
+  - The MMA reads the packed indices directly: 3 bits per element instead
+    of 8. It looks them up in a table held in the collector/TMEM.
+  - Descriptor bit 53 selects which 24-byte half of the 48 bytes read is
+    used.
+  - Weight bytes from HBM and smem shrink by about 8/3×, and the
+    dequantization pass disappears.
+- **Speeds up.** Weight-bandwidth-bound GEMMs, such as decode/small-batch
+  linear layers, at the same precision of the decoded values.
+- **Needs / no gain when.**
+  - The model must actually use a codebook quantization.
+  - No gain for compute-bound large-batch GEMMs, where weight bytes are
+    amortized.
 
-**When it helps.** When the issue slot or FP32 pipe is the limiter, as in
-the attention softmax, fused quantization epilogues, and elementwise
-kernels. It does not help memory-bound elementwise kernels.
+### UE5M3 scale factors
+*Scale type for block-scaled `tcgen05.mma{.sp}`, sm_107f, PTX 9.4. UE5M3 is
+an unsigned 8-bit float with 5 exponent bits, 3 mantissa bits and no
+infinity. Kernels: [g2_blockscaled_ue5m3.py](kernels/g2_blockscaled_ue5m3.py),
+[g3_softmax_quant.py](kernels/g3_softmax_quant.py)
+(`g3_quant_fp4_ue5m3`).*
 
-**TIRx.** `T.ptx.fma/add/mul` with packed types, and the
-`T.ptx.cvt` qualifier chains. Note that TIRx compiles with
-`--use_fast_math` by default, so a plain f32 `/` is not IEEE `div.rn` on
-the GPU.
+- **Problem.** Block-scaled FP4 needs a per-block scale. The existing scale
+  formats each give something up:
+  - UE8M0 is a power of two only, so up to about 2× of each block's range
+    is wasted.
+  - UE4M3 has a mantissa but only 4 exponent bits, which gives limited
+    dynamic range across blocks.
+- **Saves.** Quantization error, not time. UE5M3 keeps 3 mantissa bits, for
+  scale steps of 1/8 instead of 2×, and has a wide exponent, so blocks of
+  very different magnitude still get a precise scale. Storage stays 1 byte
+  per block.
+- **Speeds up.** Indirectly: better FP4 accuracy can let a model stay in FP4
+  instead of falling back to FP8. Same MMA throughput as other scale types.
+- **Needs / no gain when.** The producing quantizer must emit UE5M3, via
+  `cvt ... .ue5m3x2`. It gives nothing for formats already accurate enough
+  with UE8M0.
 
-**Kernels.**
-- [g3_softmax_quant.py](kernels/g3_softmax_quant.py): an MXFP8 softmax
-  epilogue and an NVFP4 quantizer with UE5M3 scales.
-- [g3_rope.py](kernels/g3_rope.py): RoPE in turns.
-- [g3_int8_epilogue.py](kernels/g3_int8_epilogue.py): an int8
-  residual + ReLU6 epilogue.
+### Wider integer MMA (`kind::ti16`)
+*`tcgen05.mma{.sp,.ws}.kind::ti16`, sm_107f, PTX 9.4. Operands are
+`.s1z4m11`, a 16-bit container for signed integers in
+[−(2¹¹−1), 2¹¹−1], accumulated in S32. Kernel:
+[g2_sparse_ti16.py](kernels/g2_sparse_ti16.py).*
 
-## G4 Data-movement efficiency
+- **Problem.** The integer MMA on SM100 is int8 only. Higher-precision
+  integer products, such as 12-bit quantized operands or schemes that split
+  wide values into integer slices, need several int8 MMAs per product plus
+  shift-and-add recombination.
+- **Saves.** One MMA multiplies 12-bit signed integers exactly, so it
+  replaces the multi-slice int8 decomposition and its recombination
+  arithmetic.
+- **Speeds up.** Exact integer or emulated-high-precision GEMMs that would
+  otherwise need several int8 passes `[VERIFY]`.
+- **Needs / no gain when.**
+  - Values must fit in 12 bits signed.
+  - The S32 accumulator bounds K × |a| × |b|.
+  - No gain for int8 data.
 
-**Features.**
-- TMA instruction-level descriptor override (`.override::global_address`,
-  `.override::global_dim_stride` on load, store and prefetch);
-- `multicast::cluster::32b`, a 32-bit CTA mask that allows clusters of up to
-  32 CTAs;
-- the TensorMap `alloc_class` (`.alloc_large`), `tensormap.query`;
-- L2 cache policies, `applypriority`, `prefetch .valid_addr`.
+### Structured-sparsity compression (`spcompress` / `spdecompress`)
+*`tcgen05.ld{.red}.spcompress`, `spcompress`, `spdecompress`, sm_107a, PTX
+9.4. Kernel: [g2_lut_b_spcompress.py](kernels/g2_lut_b_spcompress.py).*
 
-**Bottleneck relieved.**
-- *Override.* Grouped GEMM and MoE no longer have to rewrite, fence and
-  re-fetch a tensormap for every group/expert. One descriptor serves all
-  groups.
-- *Wide multicast.* One L2 read feeds up to 32 CTAs, which cuts L2→SM
-  traffic for shared operands.
-- *Cache policies.* They keep reused weights resident in L2 while streamed
-  activations are evicted first.
+- **Problem.** A sparse MMA (`tcgen05.mma.sp`) consumes 2:4-compressed
+  operands plus metadata. To produce them on the fly from the previous
+  layer's output, or for activation sparsity, SM100 needs a separate
+  pruning pass: a top-2-of-4 selection, compaction and metadata packing,
+  all in ALU code.
+- **Saves.**
+  - `tcgen05.ld.spcompress` selects, compacts and emits metadata while
+    reading the accumulator out of TMEM, for example keeping the 2 largest
+    by absolute value per 4.
+  - `spcompress` and `spdecompress` do the same on registers.
+  - The pruning pass, and its extra global round trip, disappear.
+- **Speeds up.** Pipelines that feed sparse MMAs from computed data. They
+  get the 2× MMA rate and the halved operand bytes of sparsity without a
+  separate compression kernel.
+- **Needs / no gain when.**
+  - The selection rule (max / abs-max) must be acceptable numerically.
+  - Ties are implementation-specific.
+  - No gain for dense pipelines.
 
-**When it helps.**
-- *Override:* many small ragged groups (MoE decode).
-- *Multicast:* large clusters sharing a B/KV tile.
-- *Cache hints:* L2-capacity-bound working sets.
+---
 
-**When it does not.** A single dense GEMM with a static tensormap, or a
-kernel with no cross-CTA operand sharing.
+## G3 Non-MMA arithmetic
 
-**TIRx.** The override and multicast forms are `T.ptx.cp.async.bulk.tensor`
-qualifiers; see the kernels. Caveats:
-- On VR200, a TMA *store* with `.override::global_dim_stride` clips to the
-  overridden bounds; NumSim does not.
-- Clusters of 16 and 32 currently fail to launch through TIRx on VR200, even
-  with `portable_cluster_size_mode="allow_non_portable"`.
+The work around the MMA uses ordinary ALU instructions: softmax
+(scale, max, `exp2`, sum), epilogue scaling and bias, quantization, and RoPE.
+As the tensor core gets faster, that work becomes the critical path.
+These features cut instructions per element.
 
-**Kernels.**
-- [g4_ragged_gather.py](kernels/g4_ragged_gather.py): an MoE ragged gather
-  with overrides and cache hints.
-- [g4_multicast32.py](kernels/g4_multicast32.py): a cluster GEMM broadcast
-  over clusters of 8, 16 and 32.
-- [g4_tensormap_alloc_class.py](kernels/g4_tensormap_alloc_class.py): a
-  device-side descriptor rewrite with `alloc_class`.
+### Mixed-precision packed arithmetic
+*`add/sub/mul/fma` with mixed `.f16x2`/`.bf16x2`/`.f32x2` operand types, e.g.
+`fma.rn.f32x2.bf16x2.f32x2.f32x2` or `add.rz.bf16x2.f32x2.f32x2`; sm_107f,
+PTX 9.4. Plain `.f32x2` already exists on SM100. Kernels:
+[g3_rope.py](kernels/g3_rope.py),
+[g3_softmax_quant.py](kernels/g3_softmax_quant.py).*
 
-## G5 Synchronization latency and kernel hand-off
+- **Problem.** An epilogue that mixes bf16/f16 data with fp32 math needs
+  explicit conversions: unpack bf16x2 to two f32, compute, and pack back.
+  Each conversion is an extra instruction per element pair.
+- **Saves.** The conversion is folded into the arithmetic instruction. It
+  can take bf16x2 inputs and produce f32x2, or take f32x2 inputs and round
+  to bf16x2/f16x2 on output, and it still processes two lanes per
+  instruction.
+- **Speeds up.** Issue-bound epilogues and elementwise math on 16-bit
+  tensors, such as RoPE, residual + scale, and bias + activation.
+- **Needs / no gain when.** No gain when the kernel is memory-bound or
+  already all-fp32.
 
-**Features.**
-- TMA data-validity report ("hardware Lamport": `mbarrier::report::validity`,
-  `mbarrier.init.layout::v1`, `phase_type::primary`);
-- PTX 9.5 restricted bulk wait
-  (`cp.async.bulk.wait_group.sync_restrict::proxy::async`);
-- the alias read-release fence (`fence.alias.sync_restrict::read.release`);
-- PDL (`griddepcontrol`).
+### Packed int8/int16 arithmetic and compare
+*`add/sub/min/max/neg` with `.u8x4`/`.s8x4` (`.sat`, `.relu`), and `set` with
+`.u8x4/.s8x4/.u16x2/.s16x2`; sm_107f, PTX 9.4. Kernel:
+[g3_int8_epilogue.py](kernels/g3_int8_epilogue.py).*
 
-**Bottleneck relieved.** Fixed hand-off cost between producer and consumer
-across CTAs or kernels:
-- *Lamport.* The consumer polls data validity in the TMA itself, so the
-  producer needs no flag write plus fence. That saves a round trip on every
-  hand-off in a chain of short kernels (decode, MoE stages, all-reduce
-  epilogues).
-- *Restricted wait and alias fence.* They order only the proxy or alias that
-  actually conflicts, so a staging buffer or workspace can be reused earlier
-  than with a full wait or a `.sys` fence.
+- **Problem.** int8 epilogues (residual add, clamp, ReLU, compare) operate
+  per byte. Without packed forms, each byte needs unpack, op, saturate and
+  repack, or tricky bit manipulation.
+- **Saves.** Four int8 lanes or two int16 lanes per instruction, with
+  saturation and ReLU built in.
+- **Speeds up.** int8 elementwise and epilogue code, about 4× fewer ALU
+  instructions per byte `[VERIFY]`.
+- **Needs / no gain when.** Data must already be packed int8/int16 in
+  registers. No gain for float data.
 
-**When it helps.** Latency-bound pipelines of short kernels or persistent
-megakernels with frequent fine-grained hand-offs, usually combined with PDL
-so that producer and consumer overlap. Kernels whose hand-off cost is
-already amortized gain nothing.
+### Scaled conversion (`cvt.scaled::n1::ue8m0`)
+*`cvt.rn.satfinite.scaled::n1::ue8m0.{e4m3x2,e5m2x2,e2m1x2,...}.f32`,
+sm_107f, PTX 9.4. Kernel: [g3_softmax_quant.py](kernels/g3_softmax_quant.py).*
 
-**TIRx.** Validity-report loads, `layout::v1` and `phase_type` are
-qualifiers on `cp.async.bulk` and the `mbarrier` ops. Producer rules apply:
-- each 16B chunk is written with one `st.global.b128`;
-- the producer never writes the sentinel. Write `add.rn.f32` explicitly
-  rather than `v + 0.0`, because TVMScript folds that addition away.
+- **Problem.** MX quantization (FP8/FP4 values with a power-of-two block
+  scale) computes `cvt(x / 2^e)` per element. That is a multiply by the
+  inverse scale, then a convert, two instructions per pair.
+- **Saves.** The convert takes the UE8M0 scale as an operand and applies it
+  exactly, as an exponent adjustment, with no rounding from a separate
+  multiply.
+- **Speeds up.** The quantize step of FP8/FP4 output epilogues, such as
+  attention output to MXFP8 or activation quantization for the next GEMM.
+- **Needs / no gain when.** Power-of-two (UE8M0) scales only. Other scale
+  types still need the multiply.
 
-TIRx marks buffer parameters `__restrict__`, so a cross-CTA workspace read
-through a plain tensor load can be hoisted out of a polling loop.
+### New conversion formats and modes (`ue5m3x2`, `.rz`, `.pzo`)
+*sm_107f, PTX 9.4. Kernel: [g3_softmax_quant.py](kernels/g3_softmax_quant.py)
+(`g3_quant_fp4_ue5m3`).*
 
-**Kernels.**
-- [g5_lamport.py](kernels/g5_lamport.py): a hardware-Lamport hand-off.
-- [g5_restricted_wait.py](kernels/g5_restricted_wait.py): a double-buffered
-  epilogue using the restricted wait, and a split-K hand-off using the alias
-  fence.
+- **`ue5m3x2`.** Converts f32 to and from the UE5M3 scale type, so a
+  quantizer can produce G2's UE5M3 scales directly. Without it the encoding
+  must be built by hand with bit operations.
+- **`.rz` to FP8/FP6/FP4.** Round-toward-zero. It guarantees `|q| ≤ |x|`,
+  so a scaled value never rounds up past the block maximum. This saves a
+  re-check or clamp in quantizers that need that bound.
+- **`.pzo` (positive zero output).** Results that would be −0 come out as
+  +0. That saves a canonicalization instruction where a −0 bit pattern
+  would be misread. One example is G5's validity report, where the
+  sentinel is a −0-like pattern.
+- **No gain when** the default round-to-nearest and signed zero are
+  acceptable.
 
-## G6 Topology-aware placement
+### `sin`/`cos .2pi`
+*`sin/cos.approx.2pi.f32`, PTX 9.5. Kernel: [g3_rope.py](kernels/g3_rope.py).*
 
-**Features.**
-- `%locality_domain_id` / `%locality_domain_supplemental_sm` in the kernel;
-- on the host, green contexts per locality domain and
-  `cudaMemLocationTypeDeviceLocalityDomain` allocations (tvm-tirx #242);
-- per-CTA memory (`.minperctamemory`, `%perctamemoryoffset/size`).
+- **Problem.** RoPE and other periodic encodings naturally compute angles in
+  turns: position × frequency. Plain `sin.approx` takes radians, so each
+  angle needs a multiply by 2π first. That costs an instruction, and the
+  rounding of the large product loses accuracy for big positions.
+- **Saves.** The instruction takes the argument in units of turns directly,
+  which removes the 2π multiply and its rounding error.
+- **Speeds up.** RoPE and similar trig-heavy epilogues: one fewer
+  instruction per angle, and better accuracy at large positions.
+- **Needs / no gain when.** Angles must be expressible in turns. It is still
+  an approximate instruction, so NumSim matches the GPU within the PTX
+  bound, not bit for bit.
 
-**Bottleneck relieved.** On a multi-die GPU, a CTA reading HBM or L2 on the
-other die pays cross-die bandwidth and latency. Replicating read-only data
-per domain, and having each CTA read its own domain's replica, keeps that
-traffic local. Persistent schedulers can also assign work by domain.
+### `.noftz` f32 atomics and reductions
+*`.noftz` on f32 `atom`, `red`, `cp.reduce.async.bulk`, PTX 9.4.*
 
-**When it helps.** Bandwidth-bound kernels with read-only operands that can
-be replicated, such as decode weights and KV pages, and persistent kernels
-with domain-aware queues. Compute-bound kernels gain nothing.
+- **Problem.** f32 atomic add and bulk reduce flush subnormals to zero.
+  Small partial sums, such as split-K or gradient accumulation with tiny
+  values, lose precision.
+- **Saves.** It preserves subnormals in the hardware reduction, which saves
+  the workaround: rescaling, or reducing in a wider type elsewhere.
+- **Speeds up.** Nothing directly. It lets a kernel keep the fast hardware
+  reduction where accuracy previously forced a slower path.
 
-**TIRx.** Use `T.cuda.mov_sreg(32, "locality_domain_id")`. Per-CTA memory
-is not expressible: there is no way to emit `.minperctamemory`, and without
-it ptxas rejects `%perctamemoryoffset`.
+---
 
-**Kernels.** [g6_locality.py](kernels/g6_locality.py) shows per-domain
-replica reads. [g6_percta_memory.py](kernels/g6_percta_memory.py) documents
-the per-CTA memory gap.
+## G4 Data movement
 
+The TMA moves tiles asynchronously, but each move has fixed costs: a
+descriptor, an L2 read, and cache residency decisions. These features cut
+those fixed costs or the L2 traffic.
+
+### TMA instruction-level override
+*`.override::global_address` and `.override_attribute`
+(`.override::global_dim{_stride}`) on `cp.async.bulk.tensor`,
+`cp.reduce.async.bulk.tensor` and `cp.async.bulk.prefetch.tensor`; sm_107f,
+PTX 9.4 (§9.7.10.28.5.2). Kernel:
+[g4_ragged_gather.py](kernels/g4_ragged_gather.py).*
+
+- **Problem.** A tensormap fixes the base address, dimensions and strides.
+  In grouped GEMM or MoE, every group or expert has its own base and shape.
+  SM100 offers two options, both with costs:
+  - Prepare one tensormap per group on the host and pass N descriptors.
+  - Rewrite a descriptor on the device: `tensormap.replace`, then
+    `fence.proxy.tensormap` / `cp_fenceproxy`, and the TMA unit re-fetches
+    the descriptor.
+- **Saves.** One descriptor serves every group. The base address, and
+  optionally the dim/stride, are instruction operands. That removes the
+  per-group descriptor rewrite, the proxy fence, the descriptor fetch miss,
+  and the host-side N-descriptor setup.
+- **Speeds up.** Group switches in MoE and grouped GEMM. The win grows with
+  the number of groups and shrinks with group size; small ragged groups are
+  the best case, e.g. a decode step where each expert sees a few tokens.
+- **Needs / no gain when.**
+  - With an attribute override, the tile mode must be used, the start
+    coordinates must be zero, and the address override is mandatory.
+  - `[addr, addr + TENSOR_MAP_LARGE_ALLOC_MIN_SIZE)` must be allocated.
+  - A store with a dim override clips to the overridden bounds (STATUS S9).
+  - No gain for a single static-shape GEMM.
+
+### 32-bit multicast mask (`multicast::cluster::32b`)
+*On `cp.async.bulk{.tensor}`, `mbarrier.{arrive,arrive_drop,expect_tx,complete_tx}`
+and `tcgen05.commit`; sm_107f, PTX 9.4. Kernel:
+[g4_multicast32.py](kernels/g4_multicast32.py).*
+
+- **Problem.** The SM100 multicast mask is 16 bits. One TMA load can feed at
+  most 16 CTAs, and a portable cluster has 8. The CTAs that share an
+  operand (B in a GEMM, KV in attention) beyond that each issue their own
+  L2 read.
+- **Saves.** One L2 read and one TMA issue serve up to 32 CTAs, so L2→SM
+  traffic for the shared operand falls in proportion to the cluster size.
+  The matching mbarrier and commit forms let the completion signal reach
+  all 32 CTAs.
+- **Speeds up.** L2-bandwidth-bound kernels where many CTAs consume the same
+  tile, such as large-cluster GEMMs or attention over a shared KV block.
+- **Needs / no gain when.**
+  - It needs a cluster larger than 16. Such sizes are non-portable and
+    must be launchable; on VR200 through TIRx, clusters of 16 and 32 did
+    not launch (STATUS S11).
+  - No gain without cross-CTA operand sharing.
+
+### im2col stores (`im2col_no_offs::w`)
+*On `cp.async.bulk.tensor` (store) and `cp.reduce.async.bulk.tensor`,
+sm_107f, PTX 9.4 (§5.5.5). Not yet in a kernel.*
+
+- **Problem.** `im2col::w` exists only for loads. A convolution backward or
+  output path that wants to scatter or reduce an im2col-shaped tile back
+  into the NHWC tensor must issue tiled stores per pixel row, or compute
+  the addresses itself.
+- **Saves.** The TMA store/reduce does the im2col address generation, so one
+  instruction writes a whole pixel column.
+- **Speeds up.** Convolution kernels whose output (or weight-gradient
+  reduction) is naturally im2col-shaped `[VERIFY]`.
+- **Needs / no gain when.** The bounding box must stay inside the tensor (no
+  negative offsets), and an out-of-bounds coordinate is a runtime error.
+
+### TensorMap allocation class (`alloc_class`)
+*`tensormap.replace...alloc_class` and `tensormap.query.alloc_class_large`,
+PTX 9.5, sm_90a+ (not SM107-only). Kernel:
+[g4_tensormap_alloc_class.py](kernels/g4_tensormap_alloc_class.py).*
+
+- **Problem.** A tensormap records whether its tensor lies in a "large"
+  allocation. The TMA uses this, and the address override requires the
+  `TENSOR_MAP_LARGE_ALLOC_MIN_SIZE` range to be allocated. A device-side
+  rewrite of the base address silently resets the class to small.
+- **Saves.** It lets device code keep or set the right class when rewriting
+  a descriptor, and query it, so the rewrite path does not lose the large
+  allocation property.
+- **Speeds up.** Correctness and enablement more than speed: it keeps
+  device-rewritten descriptors valid for large-allocation behavior.
+
+### L2 priority controls (`eviction_priority` on bulk prefetch, `applypriority`)
+*`cp.async.bulk.prefetch{.tensor}.L2.level::eviction_priority`,
+`applypriority.async.bulk{.tensor}`; sm_107f, PTX 9.4. Kernel:
+[g4_ragged_gather.py](kernels/g4_ragged_gather.py).*
+
+- **Problem.** L2 holds a working set of weights reused across CTAs and time,
+  plus activations streamed once. Without hints, the streamed data evicts
+  the reused data, so the weights are refetched from HBM. On SM100, setting
+  a priority on a bulk range means touching it with a cache-policy load.
+- **Saves.**
+  - A bulk prefetch can now pull a range into L2 with a chosen eviction
+    priority, such as evict_last for weights about to be reused.
+  - `applypriority` changes the priority of a range that is already
+    resident, with no data movement, e.g. demoting it to evict_normal when
+    its reuse ends.
+  - The HBM refetches of reused data go away.
+- **Speeds up.** L2-capacity-bound kernels and multi-kernel pipelines that
+  reuse weights or KV across steps.
+- **Needs / no gain when.** These are hints only. No gain when the working
+  set fits L2 anyway, or when nothing is reused.
+
+### Safe L1 prefetch (`prefetch.valid_addr`, `.L1::32B`)
+*PTX 9.4. Kernel: [g4_ragged_gather.py](kernels/g4_ragged_gather.py).*
+
+- **Problem.** A software prefetch of a computed address, such as the next
+  gathered row, is unconstrained, so the hardware must treat it cautiously.
+- **Saves.** `.valid_addr` promises that the address is valid, and `.L1::32B`
+  promises at least 32 bytes. Both let the hardware commit to the
+  prefetch `[VERIFY]`.
+- **Speeds up.** Irregular gathers, such as an embedding lookup, a
+  paged-KV indirection or a MoE token gather, where the next address is
+  known early.
+- **Needs / no gain when.** The address must really be valid; otherwise the
+  behavior is undefined. No gain for TMA-fed tiles.
+
+### Read-only proxy loads (`ld.proxy::readonly`)
+*PTX 9.4.*
+
+- **Problem.** An ordinary load must stay coherent with possible writes
+  through other proxies and aliases, which limits how freely the hardware
+  can cache and reorder it.
+- **Saves.** The qualifier declares that the location is read-only for the
+  kernel's lifetime. This drops the coherence obligations, much like the
+  old `ld.global.nc` / `__ldg` contract with an explicit proxy
+  `[VERIFY]`.
+- **Speeds up.** Loads of weights and constants.
+- **Needs / no gain when.** If anything writes the location during the
+  kernel, results are undefined.
+
+---
+
+## G5 Synchronization and hand-off
+
+Each hand-off between producer and consumer has a fixed cost: a flag write,
+a fence, and a wait. These features remove one of those steps, or narrow a
+fence or wait to what really conflicts.
+
+### TMA validity report ("hardware Lamport")
+*`.report_mechanism` (`mbarrier::report::validity::per_16bytes::*`,
+`per_element::ff`) on `cp.async.bulk{.tensor}`, `mbarrier.init.layout::v1`,
+`mbarrier.*wait.phase_type::{primary,conditional}`; sm_107f, PTX 9.4.
+Kernel: [g5_lamport.py](kernels/g5_lamport.py).*
+
+- **Problem.** A cross-CTA or cross-kernel hand-off (all-reduce epilogue,
+  decode step, MoE stage) usually goes:
+  - the producer writes data, issues a fence, then writes a flag;
+  - the consumer polls the flag, then loads the data.
+
+  That costs two dependent global round trips plus a fence. Software
+  "Lamport" schemes avoid the flag by pre-filling the buffer with a sentinel
+  (e.g. −0) and polling the data itself, but the consumer then has to check
+  the data in registers.
+- **Saves.**
+  - The TMA load itself reports whether each 16-byte chunk (or element)
+    still holds the sentinel.
+  - The mbarrier wait returns that verdict, and the consumer retries the
+    load until it is valid.
+  - The flag write, the flag poll and the producer fence go away, as does
+    the consumer's register check.
+- **Speeds up.** The latency of fine-grained hand-offs: chains of short
+  kernels, often overlapped with PDL, and megakernel CTA-to-CTA handoffs.
+- **Needs / no gain when.** The producer must follow the rules:
+  - never write the sentinel value, e.g. use `cvt .pzo` or an explicit
+    `add.rn.f32 +0.0`, since TVMScript folds `v + 0.0` (STATUS S14);
+  - write each location once;
+  - write each 16-byte chunk with one 16-byte store.
+
+  The buffer must be re-armed with sentinels between uses. No gain when the
+  hand-off cost is already amortized over long kernels.
+
+### Read-only release to the async proxy
+*`fence.proxy.async::generic.release.sync_restrict::shared::cluster::read.cluster`,
+PTX 9.4.*
+
+- **Problem.** A consumer that reads a TMA-filled smem stage with ordinary
+  loads must order those reads before the next TMA write into the stage,
+  because generic reads and async-proxy writes are different proxies. The
+  general `fence.proxy.async` orders all prior generic accesses, reads and
+  writes, both ways.
+- **Saves.** A release fence restricted to prior reads of `shared::cluster`
+  memory. It is the minimum needed to hand a stage back to the TMA.
+- **Speeds up.** The consumer-release step of every TMA ring with generic
+  consumers, such as softmax or epilogue warps reading smem.
+- **Needs / no gain when.** It is non-cumulative and covers reads only; a
+  consumer that also wrote the stage needs the full fence. Racecheck
+  already requires a proxy fence at this point (STATUS S15); this fence is
+  the cheap way to satisfy it.
+
+### One-sided alias fences
+*`fence.proxy.alias.{acquire,release}.sys` (PTX 9.4), and
+`fence.alias.sync_restrict::read.release.sys` (PTX 9.5, sm_90+, not
+SM107-only). Kernel: [g5_restricted_wait.py](kernels/g5_restricted_wait.py)
+(split-K cases).*
+
+- **Problem.** Accessing the same physical memory through two virtual
+  addresses (a virtual alias) behaves like two proxies, so ordering needs
+  an alias proxy fence. Unicast and multicast mappings of one buffer are an
+  example. The older form is bidirectional.
+- **Saves.**
+  - A release-only fence on the producer and an acquire-only fence on the
+    consumer.
+  - When the producer only *read* the aliased buffer, as in "I am done
+    reading your partials, you may overwrite", a read-only release.
+- **Speeds up.** Hand-offs over aliased buffers, such as split-K workspaces
+  and multicast/fabric buffers, at a lower fence cost `[VERIFY]`.
+- **Needs / no gain when.** Only relevant when the buffer is actually
+  accessed through aliases.
+
+### Restricted bulk wait (`wait_group.sync_restrict::proxy::async`)
+*PTX 9.5, sm_100+ (not SM107-only). Kernel:
+[g5_restricted_wait.py](kernels/g5_restricted_wait.py).*
+
+- **Problem.** Before reusing a smem staging buffer, a TMA-store epilogue
+  waits for the bulk store to finish reading it. The plain wait also orders
+  the store before all later *generic* accesses.
+- **Saves.** The wait only orders against later async-proxy accesses. When
+  the next writer of the buffer is itself a TMA load, the wait does not
+  also have to cover generic accesses.
+- **Speeds up.** Double-buffered epilogues and load-after-store reuse of
+  staging buffers.
+- **Needs / no gain when.** If the next writer is a generic store, this wait
+  is insufficient. The `g5_epilogue_neg_restricted_then_generic` control
+  shows Racecheck flagging that misuse.
+
+---
+
+## G6 Placement
+
+### Locality domains
+*`%locality_domain_id`, `%locality_domain_supplemental_sm` (PTX 9.5, sm_100+).
+Host side: green contexts localized with
+`cudaDevSmResourceGroupLocalityDomainId` and memory allocated in a locality
+domain (CUDA Programming Guide §4.8; tvm-tirx #242). Kernel:
+[g6_locality.py](kernels/g6_locality.py).*
+
+- **Problem.** A locality domain is a portion of the GPU containing SMs and
+  device memory. A CTA that reads memory attached to another domain pays
+  for the longer path, and by default CTAs and allocations are placed
+  without regard to domains.
+- **Saves.** Cross-domain traffic. Memory is allocated in a domain, and the
+  kernel runs on that domain's SMs, through a green context, or reads its
+  own domain ID and picks the matching replica or queue.
+- **Speeds up.** Memory-bound kernels whose read-only operands can be
+  replicated or partitioned per domain, such as decode weights and KV
+  pages, and persistent schedulers that keep each domain's work local
+  `[VERIFY]`.
+- **Needs / no gain when.**
+  - Replication costs memory capacity.
+  - The domain count and SMs per domain depend on the system configuration
+    and must be queried.
+  - No gain for compute-bound kernels.
+
+### Per-CTA global memory
+*`.minperctamemory` directive, `%perctamemoryoffset`, `%perctamemorysize`;
+PTX 9.4, sm_80+ (not SM107-only). Kernel:
+[g6_percta_memory.py](kernels/g6_percta_memory.py), which documents the
+gap.*
+
+- **Problem.** Kernels that need a private global scratch per CTA (spills,
+  large per-CTA staging, split-K partials) allocate a buffer on the host and
+  index it by CTA ID. The host must know the grid size, and the buffer is
+  sized for all CTAs even if only the resident ones need it.
+- **Saves.** The driver provides each CTA a slice and the kernel reads its
+  address from a special register, so there is no host-side workspace
+  plumbing or indexing.
+- **Speeds up.** Mostly simplicity and memory footprint; the slice may also
+  sit closer to the CTA `[VERIFY]`.
+- **TIRx.** Not expressible today: TIRx cannot emit `.minperctamemory`, and
+  without it ptxas rejects the registers (STATUS S13).

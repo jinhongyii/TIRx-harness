@@ -81,6 +81,12 @@ Verdict notation:
 | S15 | racecheck, possibly strict | It requires `fence.proxy.async` between generic reads of a TMA-filled stage and handing that stage back to TMA. CUTLASS omits this fence; the PTX text supports requiring it. | g1.md, g4.md |
 | S16 | runner | A GPU fault poisons the CUDA context for every later case in the process. `run_checks.py --gpu` now runs each case in its own process. | — |
 
-Not covered: `im2col_no_offs`, the SM107 128-lane SFA layout (idesc bit 26),
-`cta_group::2` variants, PDL (the harness models it as ordering only), and
-multi-kernel concurrency.
+Not covered by a kernel yet:
+- `tcgen05.commit.sync_restrict::shared::read::mma::a`;
+- `im2col_no_offs::w`;
+- `ld.proxy::readonly`;
+- `.noftz` reductions;
+- the read-only `fence.proxy.async` release;
+- the SM107 128-lane SFA layout (idesc bit 26);
+- `cta_group::2` variants;
+- PDL (the harness models it as ordering only) and multi-kernel concurrency.
