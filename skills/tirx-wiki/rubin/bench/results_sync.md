@@ -1,7 +1,21 @@
 # Results (agent "sync"): G5 hand-off / fences, G6 locality domains on VR200
 
 Device: NVIDIA VR NVL72 ES (cc 10.7), 200 SMs, L2 112 MiB, driver/runtime 13.5 (13050), cuda-python
-`cuda.bindings` 13.5.0. All runs on GPU index 3 of the reserved node.
+`cuda.bindings` 13.5.0. All runs on GPU index 3 of the reserved node. Every benchmark was run twice. The raw
+JSON lines are in `b5_raw_results.jsonl` and `b6_raw_results.jsonl`, with a `run` field per line.
+
+Summary (details in the sections below, which are in the order they were measured):
+
+| Feature (README claim) | A (SM100 way) | B (Rubin) | Verdict |
+|---|---|---|---|
+| TMA validity report / hw Lamport (lower hand-off latency) | flag: 3.2 us RTT at 64 B, 6.4 us at 4 KB | 1.8 / 2.6 us | **confirmed vs flag (1.8-2.65x)**; **contradicted vs software Lamport** for <= 1 KB (sw 0.8-1.0 us); ties sw at 4 KB same-domain, beats it 1.3x at 4 KB cross-domain |
+| read-only async release (cheap stage release) | `fence.proxy.async` 122 cyc; `.shared::cta` 12-18 cyc | ~2.7 cyc (no SASS instruction) | per-fence: confirmed. TMA ring: = no-fence at 2 KB tiles (+4% vs CTA fence), but **3-9% slower** than the CTA fence at 4-8 KB tiles; the full fence costs 2.3-3.8x |
+| one-sided alias fences | `fence.proxy.alias` 2082 cyc | release.sys 2032, acquire.sys 4.5, read-release 2.7 | acquire and read-only release: confirmed (~770x cheaper); release-only: ~2.5% cheaper, so not observed |
+| restricted bulk wait | `wait_group{.read}` | `.sync_restrict::proxy::async` | **not observed** (identical cycles; plain wait is <= 1 cycle slower) |
+| locality domains (local reads are faster) | remote localized: 6.05 TB/s; default alloc: 8.8-9.3 TB/s | local localized: 9.30 TB/s | confirmed vs remote (1.54x); only +0-6% vs the default allocation |
+
+TIRx gaps: `T.ptx[...]` rejects `fence.proxy.async::generic.release.sync_restrict::shared::{cluster::read,cta}.cluster`
+and `fence.proxy.alias.{release,acquire}.sys`. They work through the `T.cuda.func_call` inline-asm escape hatch.
 
 ## 3. Locality domains (probe: `b6_probe.py`)
 
@@ -111,6 +125,8 @@ All destination slots verified.
 | 1 | 4096 | 129.04 | 129.04 | 129.04 |
 | 1 | 16384 | 513.04 | 513.04 | 513.04 |
 
+Run 2 gave identical numbers (to 0.01 cycle).
+
 **Conclusion: no measurable gain** (README claim "allowed to be cheaper" not observed). The restricted wait is
 exactly as fast as `.read`; both are 0.5-1 cycle faster than the plain wait, i.e. noise-level. On VR200 the plain
 `wait_group` also returns as soon as the smem source has been read (cost scales with S at ~29 cycles/KB, the
@@ -149,6 +165,9 @@ async_rel_cta, alias_rel_sys, alias_acq_sys).
 | alias_rel_sys | 2031.76 | 2031.77 (±56) | 2043.0 (±31) | 2031.52 (±73) | 2065.72 | 2031.36 | 2031.45 | 2122.35 |
 | alias_acq_sys | 4.49 | 4.49 | 12.31 (±4) | 4.49 | 16.04 (±2) | 16.44 | 16.48 | 64.17 |
 
+Run 2 is within ±0.3 cycles of run 1 everywhere except MEMBAR fences with global stores in flight: stg/32 thr
+`proxy_async` 338 vs 669 cycles, `acqrel_gpu` 461 vs 794 cycles. That cost depends on store-drain timing.
+
 SASS (nvcc 13.5, sm_107a; `ld.shared.v4; FENCE; st.global`, `cuobjdump -sass`):
 
 | PTX fence | SASS |
@@ -176,3 +195,105 @@ SASS (nvcc 13.5, sm_107a; `ld.shared.v4; FENCE; st.global`, `cuobjdump -sass`):
   `fence.alias.sync_restrict::read.release.sys` ~2.7 cycles (no instruction) — i.e. the "I only read your partials"
   release is ~770x cheaper than the bidirectional fence. Note `.sys` MEMBARs are ~2000 cycles on this system
   (VR200 in an NVL72 node) vs 243 for `fence.acq_rel.gpu`.
+
+## 2b. TMA ring with generic consumers: fence at the slot-release point (`b5_fences.py ring`)
+
+**What / why.** 200 CTAs (1/SM) x (1 producer warp + 4 consumer warps). The producer streams 2 MiB per CTA from
+an L2-resident 32 MiB buffer through a STAGES-deep ring of 1D `cp.async.bulk` loads (full/empty mbarriers).
+Consumers read the stage with `ld.shared.v4.f32` and sum it; then every consumer thread executes the fence variant,
+`bar.warp.sync`, lane 0 arrives on the empty barrier. Only the fence differs: `none` (racy reference, the CUTLASS
+habit; S15), `fence.proxy.async` (full), `fence.proxy.async.shared::cta`, the PTX 9.x
+`fence.proxy.async::generic.release.sync_restrict::shared::cta.cluster`, and the read-only release
+`...::shared::cluster::read.cluster` (both raw via `T.cuda.func_call`). The per-thread sums are checked exactly.
+GB/s = 200 x 2 MiB / median launch time (CUDA events, 5x10 launches).
+
+GB/s, run 1 / run 2:
+
+| tile B | stages | none | proxy_async | proxy_async_cta | async_rel_cta | async_rdrel | correct |
+|---|---|---|---|---|---|---|---|
+| 2048 | 2 | 2247 / 2239 | 990 / 988 | 2156 / 2151 | 2153 / 2148 | 2237 / 2237 | True |
+| 2048 | 4 | 3512 / 3499 | 1008 / 1008 | 3476 / 3481 | 3480 / 3478 | 3489 / 3491 | True |
+| 4096 | 2 | 4098 / 4097 | 1768 / 1764 | 4008 / 4016 | 3994 / 4015 | 4036 / 4043 | True |
+| 4096 | 4 | 6386 / 6383 | 1785 / 1785 | 6440 / 6382 | 6420 / 6389 | 6214 / 6143 | True |
+| 8192 | 2 | 7032 / 7028 | 2658 / 2659 | 6970 / 6954 | 7027 / 6948 | 6708 / 6736 | True |
+| 8192 | 4 | 10283 / 10308 | 2686 / 2689 | 10325 / 10308 | 10328 / 10321 | 9422 / 9404 | True |
+
+**Conclusion.**
+- The full `fence.proxy.async` (MEMBAR.GPU) at the release point costs **2.3-3.8x throughput** (e.g. 8 KB x 4
+  stages: 10.3 -> 2.7 TB/s), so using it there would be a real bug-for-performance trade.
+- The read-only release matches no-fence throughput at 2 KB tiles (2237 vs 2247 GB/s at 2 stages; the
+  CTA-scoped fence gets 2156, so +4%). But it is **not faster than the `.shared::cta`-scoped fence**, which is
+  within ~1-4% of no fence in every config. With larger tiles (4 KB x 4 stages, 8 KB x 2 and x 4) the read-only
+  release is 3-9% *slower* than the CTA-scoped fence in both runs (4 KB x 4: 6214/6143 vs 6440/6382; 8 KB x 4:
+  9422/9404 vs 10325/10308 GB/s), even though it emits no SASS instruction. I did not investigate this or diff
+  the ring kernel's SASS. One possible cause is a different instruction schedule once the MEMBAR is gone.
+- So the README claim ("the minimum needed to hand a stage back to TMA; cheap") holds against the full fence. On
+  VR200, though, the practical baseline (`fence.proxy.async.shared::cta`) is already nearly free in a
+  bandwidth-bound ring. The read-only form saves ~10-15 cycles per release (2a), which matters only in
+  latency-bound loops, and costs up to 9% at large tiles here.
+
+## 3b. Locality domains: own-domain vs other-domain read bandwidth (`b6_locality.py`)
+
+**Host APIs (all reachable from Python, cuda-python 13.5 `cuda.bindings.driver`).** Two 1000 MiB buffers were
+allocated with `cuMemCreate` (`location.type = CU_MEM_LOCATION_TYPE_DEVICE_LOCALITY_DOMAIN`,
+`location.localized = {deviceId 0, localityDomainId d}`), mapped with `cuMemAddressReserve/cuMemMap/cuMemSetAccess`,
+wrapped as torch tensors through `__cuda_array_interface__`; `CU_POINTER_ATTRIBUTE_LOCALITY_DOMAIN_ORDINAL` returns
+0 and 1 respectively, so the allocations really are localized. Buffer d holds the int32 value d+1.
+
+**Kernel.** 400 CTAs x 512 threads (2/SM); CTA i streams its own 2.5 MiB slice (unrolled `ld.global.v4.u32`, 4
+in flight per thread) and sums it. The buffer is chosen in-kernel from `%locality_domain_id`: `local` = own
+domain's buffer, `remote` = the other domain's buffer, `all_buf0/1` = everyone reads the same one. "CTAs active"
+restricts the work to the CTAs of one domain (the others exit immediately). The per-thread sums prove which buffer
+each CTA read (correct = True everywhere). Baseline: the same with two ordinary `torch` (cudaMalloc) buffers.
+Total bytes are 2x the 112 MiB L2, so this measures DRAM. GB/s = bytes read by the active CTAs / median time
+(CUDA events, 5x10 launches). Two runs:
+
+| allocation | buffer choice | CTAs active | GB/s run1 / run2 | us median | correct |
+|---|---|---|---|---|---|
+| localized | local | all 400 | 9294 / 9300 | 112.829 | True |
+| localized | local | domain 0 only (204) | 4786 / 4774 | 111.747 | True |
+| localized | local | domain 1 only (196) | 4781 / 4789 | 107.462 | True |
+| localized | remote | all 400 | 6054 / 6049 | 173.194 | True |
+| localized | remote | domain 0 only (204) | 3358 / 3348 | 159.229 | True |
+| localized | remote | domain 1 only (196) | 3343 / 3338 | 153.715 | True |
+| localized | all_buf0 | all 400 | 4605 / 4606 | 227.725 | True |
+| localized | all_buf0 | domain 0 only (204) | 4794 / 4802 | 111.562 | True |
+| localized | all_buf0 | domain 1 only (196) | 3336 / 3334 | 154.019 | True |
+| localized | all_buf1 | all 400 | 4565 / 4562 | 229.712 | True |
+| localized | all_buf1 | domain 0 only (204) | 3358 / 3355 | 159.248 | True |
+| localized | all_buf1 | domain 1 only (196) | 4776 / 4782 | 107.59 | True |
+| plain_cudaMalloc | local | all 400 | 8786 / 8818 | 119.341 | True |
+| plain_cudaMalloc | local | domain 0 only (204) | 6421 / 6437 | 83.283 | True |
+| plain_cudaMalloc | local | domain 1 only (196) | 6405 / 6388 | 80.221 | True |
+| plain_cudaMalloc | remote | all 400 | 9156 / 9139 | 114.528 | True |
+| plain_cudaMalloc | remote | domain 0 only (204) | 6407 / 6411 | 83.469 | True |
+| plain_cudaMalloc | remote | domain 1 only (196) | 6394 / 6402 | 80.355 | True |
+| plain_cudaMalloc | all_buf0 | all 400 | 9267 / 9280 | 113.149 | True |
+| plain_cudaMalloc | all_buf0 | domain 0 only (204) | 6451 / 6457 | 82.896 | True |
+| plain_cudaMalloc | all_buf0 | domain 1 only (196) | 6392 / 6354 | 80.378 | True |
+| plain_cudaMalloc | all_buf1 | all 400 | 9226 / 9200 | 113.658 | True |
+| plain_cudaMalloc | all_buf1 | domain 0 only (204) | 6388 / 6403 | 83.709 | True |
+| plain_cudaMalloc | all_buf1 | domain 1 only (196) | 6345 / 6393 | 80.982 | True |
+
+**Conclusion.**
+- *Claim "reading the own domain's memory avoids the longer cross-domain path": confirmed, for localized
+  memory.* Whole GPU: local 9.30 TB/s vs remote 6.05 TB/s (**1.54x**). One domain alone: local 4.79 TB/s vs remote
+  3.35 TB/s (**1.43x**). So each domain's local HBM delivers ~4.8 TB/s, and the cross-domain path is capped at
+  ~3.35 TB/s per direction (~6.05 TB/s both directions together).
+- *But versus the default (non-localized) allocation, the gain is small for the whole GPU.* Plain cudaMalloc
+  memory is spread over both domains: all 400 CTAs get 8.8-9.3 TB/s whatever buffer they pick, so localized
+  replicas plus a `%locality_domain_id` pick give **+0-6%** (9.30 vs 8.79-9.28 TB/s). The win is large only
+  against a *badly* placed localized buffer: everyone reading one localized buffer gets 4.6 TB/s, half the GPU.
+- With only one domain's CTAs running, the plain allocation is *faster* than the local localized buffer (6.4 vs
+  4.8 TB/s), because it draws from both domains' HBM. So a localized allocation helps only if both domains are
+  busy with their own local data. A kernel or green context confined to one domain does better with interleaved
+  memory.
+- README `[VERIFY]` on "decode weights / KV pages replicated per domain": for a bandwidth-bound read that uses the
+  whole GPU, replication buys at most ~6% over default placement on this system. It mainly avoids the 1.5x penalty
+  that localized-but-remote memory would cause.
+
+**Caveats.** In b5_handoff the block scheduler put CTA 0 on SM 188 (a supplemental SM) and it reported domain 0
+every time, but the b6_probe map listed SM 188 under domain 1. The probe assigned each SM the id from the last of
+several CTAs that ran on it, so the domain id reported by a *supplemental* SM may vary between launches. The kernels
+here read `%locality_domain_id` per CTA, so the correctness check is not affected. Latency-sensitive (rather than
+bandwidth-bound) access was not measured; b5_handoff shows cross-domain CTA-to-CTA hand-offs cost +0.25-2 us RTT.

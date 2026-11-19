@@ -81,6 +81,18 @@ Verdict notation:
 | S15 | racecheck, possibly strict | It requires `fence.proxy.async` between generic reads of a TMA-filled stage and handing that stage back to TMA. CUTLASS omits this fence; the PTX text supports requiring it. | g1.md, g4.md |
 | S16 | runner | A GPU fault poisons the CUDA context for every later case in the process. `run_checks.py --gpu` now runs each case in its own process. | — |
 
+## Issues found by the microbenchmarks (not fixed)
+
+| # | Area | Issue | Where |
+|---|---|---|---|
+| S17 | TIRx runtime | TIRx cannot set `CU_FUNC_ATTRIBUTE_NON_PORTABLE_CLUSTER_SIZE_ALLOWED`. Clusters above 8 fail with `INVALID_CLUSTER_SIZE` through TIRx but launch through the driver once the attribute is set. The device maximum is 28 non-portable, so 32 is a device limit. This narrows S11. | bench/results_move.md |
+| S18 | ptxas 13.5 | Internal compiler error C7907 on `cvt.scaled::n1::ue8m0` when the scale derives from `blockIdx`. With NVRTC the process can die silently. | bench/results_alu.md |
+| S19 | TIR simplifier | `T.max(T.cast(<uint32 expr>, "int32"), 0)` is simplified to the bare cast, which is wrong when bit 31 is set. | bench/results_alu.md |
+| S20 | TIRx codegen | A subnormal f32 constant (`T.float32(1e-40)`) emits source that NVRTC rejects as out of range. | bench/results_alu.md |
+| S21 | TIRx | `T.ptx[...]` rejects `fence.proxy.async::generic.release.sync_restrict::shared::{cluster::read,cta}.cluster` and `fence.proxy.alias.{release,acquire}.sys`. The benchmarks emit them through `T.cuda.func_call` inline asm. | bench/results_sync.md |
+| S22 | Note | `kind::i8` MMA is not available on sm_107; PTX lists i8 for sm_100a/110a only. `kind::ti16` is the SM107 integer MMA. | bench/results_mma.md |
+| S23 | Note | Benchmarks 1, 3 and 4 in results_mma.md top out at 9.1–9.8 TB/s of total TMA ingest on the ES part, which may be a fabric limit rather than peak HBM bandwidth. | bench/results_mma.md |
+
 Not covered by a kernel yet:
 - `tcgen05.commit.sync_restrict::shared::read::mma::a`;
 - `im2col_no_offs::w`;

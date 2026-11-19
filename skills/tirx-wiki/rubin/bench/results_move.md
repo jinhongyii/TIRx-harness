@@ -2,12 +2,24 @@
 
 Device: NVIDIA VR NVL72 ES (sm_107, 200 SMs, L2 = 112 MiB), CUDA 13.5 container, GPU index 2.
 Files: `b4_tma_override.py`, `b4_multicast.py`, `b4_l2_priority.py`, `b4_gather.py`, helpers `b4_util.py`
-(CUtensorMap encoding via libcuda, `%globaltimer` in-kernel timing, L2 flush).
+(CUtensorMap encoding via libcuda, `%globaltimer` in-kernel timing, L2 flush), `b4_ncu.py` (re-exec under
+Nsight Compute for L2 counters) and `b4_sass.py` (SASS opcodes of the gather variants).
+
+## Summary
+
+| feature | A (SM100 way) vs B (Rubin) | best / worst case for B | README claim |
+|---|---|---|---|
+| TMA override vs device rewrite | rewrite ~860-1060 ns/group, override ~350 ns/group (serial) | 2.8x faster (1-row groups) / 1.25x (128-row groups) | confirmed |
+| TMA override vs host descriptors per group | cold descriptors: override 0.69-0.79x time for small groups; warm cached descriptors: override 1.05-1.17x (slower, ~45 ns per load) | 0.69x (32 tiny groups, serial, cold) / 1.17x (warm) | holds only when the per-group descriptors miss |
+| multicast::cluster::32b (cluster 8) | equal to 16-bit mask; vs local loads 3-5x slower with `.release.cluster` multicast arrive; 0.96x with `.relaxed` arrive at 32 KB tiles x 200 CTAs | 0.96x / 5x | L2 traffic cut 8x by construction; speedup not observed except one L2-bound case; cluster 32 cannot launch (device max 28), cluster 16 needs a function attribute TIRx does not set |
+| L2 evict_last bulk prefetch (+applypriority) | default config: partial retention (~2.5 M sectors), 0.92-0.94x of no-hint at W <= 0.5 L2; evict_first on the stream does better (0.86x); with a 70 MiB persisting set-aside the prefetch is the best hint (0.78-0.88x) but everything is 30-45% slower | 0.78x / 1.00x | partly observed |
+| ld.proxy::readonly | identical SASS (`LDG.E`) and speed to plain; `ld.global.nc` (`LDG.E.CONSTANT`) is 1.16-1.9x faster | 1.00x | not observed |
+| prefetch.L1::32B.valid_addr | lowered to `LDG.E.U8`; +11-30% for plain loads from HBM, 1.0-1.25x better than `prefetch.global.L1`; loses vs no prefetch on L2-resident data or with ld.nc | 1.30x / 0.46x | holds for HBM gathers with plain loads only |
 
 Timing note: a TIRx launch from Python costs ~9 us on this host (event timing of back-to-back launches
 floors at ~9 us), which hides small kernels. B1-B3 therefore time **inside the kernel**: every CTA writes
 `%globaltimer` at entry and exit, duration = max(exit) - min(entry), median of 20-30 launches, each config
-measured 2-3 times (spread shown when > 0.05 us). B4 kernels run for milliseconds and use CUDA events.
+measured 2-3 times (spread shown when > 0.05 us). B4 kernels run for 50-1000 us and use CUDA events.
 
 ## B1. TMA instruction-level override vs device tensormap rewrite vs host descriptors
 
@@ -285,3 +297,120 @@ If every reuse hit, the weight hits would be 5/6 of the weight sectors (0.25: 4.
 launches, so the numbers include a cold first round. Persisting-L2 behaviour on this ES part may differ from
 production. ncu L2 hits include ~0.9 M stream-sector hits in the evict_first variants (hits exceed the
 weight-only maximum at 0.25), so treat the hit counts as approximate.
+
+## B4. Irregular gather: plain vs `ld.global.nc` vs `ld.proxy::readonly`, with/without next-row prefetch
+
+**What / why.** `b4_gather.py`: `out[i,:] = table[idx[i],:]`, idx uniform random, 128 MB gathered per run.
+One warp per row (grid-stride); lane l loads words l, l+32, ... with an explicit PTX scalar f32 load, so only
+the load form differs: `ld.global.f32` (plain), `ld.global.nc.f32`, `ld.global.f32.proxy::readonly` (PTX 9.4,
+scalar only: no vector form exists). Prefetch: before loading row i the warp loads `idx[i + nwarps]` and lanes
+0..row_bytes/32-1 prefetch that next row's 32-byte sectors with `prefetch.global.L1` (pre-Rubin) or
+`prefetch.global.L1::32B.valid_addr` (PTX 9.4). Sweep: table 16 MB (L2-resident) / 4 GB (HBM), rows
+128 B / 512 B, 4 or 32 warps per SM (200 SMs). CUDA-event timing (kernels run 50-1000 us), 2 runs each,
+max run-to-run spread 3.4%. Every variant equals `table[idx]` exactly.
+
+**Results (gathered GB/s; higher is better).**
+
+| table | row B | warps/SM | plain/none | nc/none | readonly/none | plain/L1 | nc/L1 | readonly/L1 | plain/L1_32B_valid | nc/L1_32B_valid | readonly/L1_32B_valid | all correct |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 16 MB (L2) | 128 | 4 | 173 | 251 | 173 | 139 | 173 | 139 | 166 | 172 | 166 | True |
+| 16 MB (L2) | 128 | 32 | 1643 | 2781 | 1633 | 1074 | 1288 | 1068 | 1247 | 1290 | 1251 | True |
+| 16 MB (L2) | 512 | 4 | 794 | 1511 | 797 | 535 | 656 | 534 | 631 | 654 | 630 | True |
+| 16 MB (L2) | 512 | 32 | 3652 | 4223 | 3644 | 3259 | 3570 | 3303 | 3545 | 3582 | 3559 | True |
+| 4 GB (HBM) | 128 | 4 | 128 | 195 | 128 | 136 | 173 | 136 | 166 | 172 | 166 | True |
+| 4 GB (HBM) | 128 | 32 | 1087 | 2044 | 1086 | 995 | 1251 | 996 | 1211 | 1246 | 1210 | True |
+| 4 GB (HBM) | 512 | 4 | 601 | 1120 | 601 | 518 | 664 | 518 | 640 | 656 | 641 | True |
+| 4 GB (HBM) | 512 | 32 | 2747 | 3183 | 2747 | 2858 | 3158 | 2857 | 3036 | 3088 | 3041 | True |
+
+**SASS** (`python b4_sass.py`, nvcc 13.5 for sm_107a on the TIRx-generated source; the `LDG.E.CONSTANT` in
+every variant is the `idx` load):
+
+| variant | table load | prefetch |
+|---|---|---|
+| plain | `LDG.E` | - |
+| nc | `LDG.E.CONSTANT` | - |
+| readonly (`ld.global.f32.proxy::readonly`) | `LDG.E` (identical to plain) | - |
+| `prefetch.global.L1` | | `CCTL.E.PF1` |
+| `prefetch.global.L1::32B.valid_addr` | | `LDG.E.U8` (a real 1-byte load whose result is unused) |
+
+**Conclusion.**
+- **`ld.proxy::readonly`: no gain observed** (within 1% of plain in all 8 configurations). ptxas lowers it to
+  the same `LDG.E` as a plain load on sm_107a, whereas `ld.global.nc` becomes `LDG.E.CONSTANT` and is the
+  fastest variant everywhere: 1.16-1.9x plain (largest at low occupancy and 128 B rows, where the gather is
+  latency-bound: 251 vs 173 GB/s L2-resident, 195 vs 128 GB/s from HBM). The README claim that readonly
+  "drops the coherence obligations, much like `ld.global.nc`" is **not observed** in the code this toolchain
+  generates; today `ld.global.nc` is the way to get the read-only path.
+- **`prefetch.L1::32B.valid_addr`: helps only plain/readonly loads from HBM, and is better than the old
+  `prefetch.global.L1`.** With HBM tables and plain loads it raises 128 -> 166 GB/s (128 B rows, 4 warps/SM,
+  +30%), 1087 -> 1211 (+11%, 32 warps/SM) and 2747 -> 3036 (+11%, 512 B rows, 32 warps/SM); plain
+  `prefetch.global.L1` gives less (136 / 995 / 2858). On the L2-resident table and with `ld.global.nc`, both
+  prefetches lose (e.g. nc 128 B/4 warps: 251 -> 172; nc 128 B/32 warps from L2: 2781 -> 1290), because the
+  extra `idx` load plus prefetch per row costs more than the latency it hides. In every configuration the
+  `valid_addr` form is at least as fast as `prefetch.global.L1` (1.0-1.25x); it is lowered to an ordinary
+  1-byte load (`LDG.E.U8`) instead of a `CCTL.E.PF1`, presumably allowed because the address is promised
+  valid; the best variant overall is still nc
+  without prefetch.
+
+**Caveats.** Scalar 32-bit loads everywhere (readonly has no vector form); a real gather would use
+`ld.global.nc.v4`. The prefetch distance is fixed at one row per warp, and the next index is loaded with a
+plain load inside the loop; other distances were not swept.
+
+**Larger tiles (16 KB and 32 KB per step, 4 stages; `--kb=64` / `--kb=128`), where `local` becomes
+L2->SM-bandwidth bound at 200 CTAs.**
+
+| tile | clusters (CTAs) | variant | us (min-max) | smem fill GB/s | L2->SM read GB/s | correct |
+|---|---|---|---|---|---|---|
+| 32 KB | 1 (8) | local | 44.0 (43.3-45.8) | 1524 | 1524 | True |
+| 32 KB | 1 (8) | mc16 | 153.4 (150.2-157.0) | 437 | 55 | True |
+| 32 KB | 1 (8) | mc32 | 154.5 (151.0-156.7) | 434 | 54 | True |
+| 32 KB | 1 (8) | mc32_relaxed | 49.5 (49.3-49.6) | 1357 | 170 | True |
+| 32 KB | 25 (200) | local | 107.1 (105.6-109.2) | 15664 | 15664 | True |
+| 32 KB | 25 (200) | mc16 | 315.5 (313.1-318.9) | 5317 | 665 | True |
+| 32 KB | 25 (200) | mc32 | 316.2 (312.4-318.1) | 5307 | 663 | True |
+| 32 KB | 25 (200) | mc32_relaxed | 102.5 (99.7-113.2) | 16374 | 2047 | True |
+| 16 KB | 1 (8) | local | 32.5 (32.4-32.5) | 1033 | 1033 | True |
+| 16 KB | 1 (8) | mc32 | 140.6 (139.0-143.1) | 239 | 30 | True |
+| 16 KB | 1 (8) | mc32_relaxed | 49.2 (49.2-49.2) | 682 | 85 | True |
+| 16 KB | 25 (200) | local | 50.8 (50.3-52.0) | 16497 | 16497 | True |
+| 16 KB | 25 (200) | mc32 | 180.2 (178.7-181.8) | 4654 | 582 | True |
+| 16 KB | 25 (200) | mc32_relaxed | 50.1 (50.0-50.2) | 16745 | 2093 | True |
+
+**Cluster 16 / 32 probe** (`python b4_multicast.py --probe`; also runs at the end of a default run):
+- TIRx, `mc32` kernel at cluster 16 and 32, with and without
+  `LaunchConfig(portable_cluster_size_mode="allow_non_portable")`: all four fail with
+  `RuntimeError: CUDALaunch Error: CUDA_ERROR_INVALID_CLUSTER_SIZE`.
+- CUDA driver directly (cuda.bindings, trivial NVRTC kernel, 64 CTAs of 64 threads, `cuLaunchKernelEx` with a
+  cluster-dimension attribute):
+  - `cuOccupancyMaxPotentialClusterSize` = **8** without and **28** with
+    `CU_FUNC_ATTRIBUTE_NON_PORTABLE_CLUSTER_SIZE_ALLOWED = 1` (same for 64 and 1024 threads/CTA);
+  - without the attribute: cluster 8 launches; 16, 24, 28, 32 fail with `CUDA_ERROR_INVALID_CLUSTER_SIZE`;
+  - with the attribute: cluster 8 and **16 launch and run** (all 64 CTAs); 24, 28 and **32 fail**
+    (`CUDA_ERROR_INVALID_CLUSTER_SIZE`; 24/28 do not divide the 64-CTA grid, 32 exceeds the max of 28).
+- So **cluster 16 failing is a TIRx/runtime gap**: the kernel needs the function attribute
+  `NON_PORTABLE_CLUSTER_SIZE_ALLOWED`, and the launch attribute `portable_cluster_size_mode` alone does not
+  make the driver accept 16. **Cluster 32 is a device limit** on this VR200 ES part (max potential cluster
+  size 28 even with non-portable sizes allowed). Consequently a full 32-CTA multicast cannot run here at all,
+  and the only cluster sizes where `.multicast::cluster::32b` differs from the 16-bit mask (17-28) need the
+  missing TIRx function attribute.
+
+**Conclusion (B2).**
+- **README claim "one L2 read serves up to 32 CTAs, so L2->SM traffic for the shared operand falls in
+  proportion to the cluster size": traffic yes, time mostly not observed.** The L2 reads do drop 8x (by
+  construction), but runtime only improves when the non-multicast version is L2-bound *and* the stage
+  release is cheap: with 32 KB tiles at 200 CTAs, `mc32` with a relaxed multicast arrive is 4% faster than
+  local loads (102 vs 107 us); with 8-16 KB tiles it ranges from parity (16 KB, 200 CTAs) to 1.6x slower, and with the
+  `.release.cluster` multicast arrive (the documented spelling) it is 3-5x slower in every configuration.
+  The fill rate of all CTAs' smem tops out at ~16 TB/s for both local and multicast at 200 CTAs, so beyond
+  L2 the SM-side delivery path is the next limit.
+- **`.multicast::cluster::32b` vs 16-bit mask at cluster 8: identical** (no cost, no gain); a gain needs
+  clusters > 16, which this device/runtime cannot launch (above).
+- **Practical note:** the SM107 multicast `mbarrier.arrive.release.cluster` costs ~0.5 us per call on the
+  consumer's critical path (same as 8 SM90-style remote release arrives); a pipeline that releases every
+  k-step with it is bounded at ~2 steps/us. Batching releases or using `.relaxed` plus a separate fence is
+  needed for multicast to pay off.
+
+**Caveats.** The `_relaxed` variants are diagnostics: their release has weaker ordering than the PTX
+proxy rules ask for (the generic reads are fenced with `fence.proxy.async` but released with `.relaxed`);
+results were correct in every run but they are not a recommended spelling. The consumer does minimal work,
+so this measures pure delivery; in a GEMM the MMA time can hide part of the release latency. L2 traffic is
+computed, not measured (ncu was used for B3 only).

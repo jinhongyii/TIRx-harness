@@ -18,8 +18,11 @@ TIRx-harness checkers do with each kernel, and [findings/](findings/) has the
 per-kernel detail.
 
 The mechanisms come from the PTX ISA 9.5 and the CUDA Programming Guide.
-Performance effects are reasoned from the mechanism and not yet measured;
-treat them as `[VERIFY]` until a VR200 microbenchmark backs them.
+Performance effects are first reasoned from the mechanism. Where a
+**Measured** bullet exists, an A/B microbenchmark in [bench/](bench/) tested
+the claim on a VR200 engineering-sample part (200 SMs, 112 MiB L2). The
+measured result overrides the reasoning above it; absolute numbers may
+differ on production parts. Unmeasured performance claims stay `[VERIFY]`.
 
 > **Scope.** This page covers features that matter inside one GPU.
 > `fabric.*` and `multimem.*` (multi-GPU) are out of scope. `tcgen05.shift`,
@@ -84,6 +87,16 @@ Rubin raises both limits.
   - Reuse-bound tiles: a larger tile does more FLOPs per byte loaded.
   - Kernels that need a large, smem-resident operand, such as attention
     with a large head dimension or a large K-panel.
+- **Measured (VR200 ES, [bench/results_mma.md](bench/results_mma.md)).**
+  - With all 200 SMs streaming 1GB, bandwidth flattens at about 9.7 TB/s
+    from 3–4 stages of 32KB. 8–10 stages add nothing.
+  - When fewer SMs must carry the bandwidth, 10 stages beat the best ring
+    that fits in 227KB: +26% on 50 SMs and +24% on 25 SMs. With a heavier
+    consumer the gain is +12–14%.
+  - Setting the mode costs nothing.
+  - Takeaway: extra stages pay off when bytes in flight *per SM* are the
+    limit (few streaming SMs, or SMs shared with other work), not for a
+    full-GPU streaming kernel.
 - **Needs / no gain when.**
   - A 327KB block takes the whole SM's shared memory, so the design must be
     one CTA per SM.
@@ -162,6 +175,13 @@ free buffers sooner.
     tiles, low-precision kinds with high MAC rates, and B-stationary loops.
   - The freed smem bandwidth also serves concurrent TMA writes and epilogue
     traffic.
+- **Measured ([bench/results_mma.md](bench/results_mma.md)).**
+  - The collector helps only when both operands come from smem, M=128 and
+    64 ≤ N < 128. That is the case where smem reads (about 128 B/clk) are
+    the limit: N=96 gains +15%, reaching the math bound; N=64 gains +6%.
+  - No gain at N ≥ 128, N=32, or with A in TMEM. Reuse beyond 2 adds
+    nothing.
+  - f16, e4m3 and ti16 behave the same.
 - **Needs / no gain when.**
   - The reuse must be back-to-back in issue order, with no MMA using a
     different B in between.
@@ -183,6 +203,11 @@ free buffers sooner.
 - **Speeds up.** The ring cycle of the A buffer: the next A load can start
   earlier, so fewer stages hide the same latency, or the same stages hide
   more `[VERIFY]`.
+- **Measured ([bench/results_mma.md](bench/results_mma.md)).**
+  - With 2 stages, N=256 gains +15% (566 → 493 ns per k-tile) and N=64
+    gains +2.5%. With 3 stages, N=256 gains +10%.
+  - No gain at 4+ stages.
+  - TIRx accepts it as a raw `T.ptx` string.
 - **Needs / no gain when.**
   - It does not signal MMA completion; a separate commit is still needed
     before reading the accumulator.
@@ -207,6 +232,12 @@ free buffers sooner.
     dequantization pass disappears.
 - **Speeds up.** Weight-bandwidth-bound GEMMs, such as decode/small-batch
   linear layers, at the same precision of the decoded values.
+- **Measured ([bench/results_mma.md](bench/results_mma.md)).** In a
+  weight-streaming GEMM, LUT-B is 1.35× faster than FP8 at the same stage
+  count and 1.48× at the same smem budget. That is less than 8/3×, for two
+  reasons:
+  - the index layout reads 48B padded to 64B, so weight bytes only halve;
+  - activations still stream, so bytes per k-tile drop only 48KB → 32KB.
 - **Needs / no gain when.**
   - The model must actually use a codebook quantization.
   - No gain for compute-bound large-batch GEMMs, where weight bytes are
@@ -250,6 +281,11 @@ infinity. Kernels: [g2_blockscaled_ue5m3.py](kernels/g2_blockscaled_ue5m3.py),
   arithmetic.
 - **Speeds up.** Exact integer or emulated-high-precision GEMMs that would
   otherwise need several int8 passes `[VERIFY]`.
+- **Measured ([bench/results_mma.md](bench/results_mma.md)).** ti16 runs at
+  the f16 rate (2.48 POPS on the ES part) and accepts `collector::b`.
+  `kind::i8` is **not available on SM107**: PTX lists it for sm_100a/110a
+  only, and it fails to build for sm_107. On Rubin, ti16 is therefore the
+  integer MMA, not an addition next to int8.
 - **Needs / no gain when.**
   - Values must fit in 12 bits signed.
   - The S32 accumulator bounds K × |a| × |b|.
@@ -303,6 +339,11 @@ PTX 9.4. Plain `.f32x2` already exists on SM100. Kernels:
   instruction.
 - **Speeds up.** Issue-bound epilogues and elementwise math on 16-bit
   tensors, such as RoPE, residual + scale, and bias + activation.
+- **Measured ([bench/results_alu.md](bench/results_alu.md)).**
+  - In an ALU-bound loop it is 1.45–1.67× faster: 2 instructions per word,
+    `FHFMA2.F32` + `FHADD2.BF16`, against about 5.
+  - In a memory-bound bf16 elementwise kernel at about 7 TB/s, there is no
+    gain.
 - **Needs / no gain when.** No gain when the kernel is memory-bound or
   already all-fp32.
 
@@ -318,6 +359,12 @@ PTX 9.4. Plain `.f32x2` already exists on SM100. Kernels:
   saturation and ReLU built in.
 - **Speeds up.** int8 elementwise and epilogue code, about 4× fewer ALU
   instructions per byte `[VERIFY]`.
+- **Measured ([bench/results_alu.md](bench/results_alu.md)).**
+  - In an ALU loop it is 6.6–7.8× faster than CUDA `__v*4` intrinsics and
+    2.3–4.2× faster than byte-wise code. The new opcodes are `VIADD.S8`,
+    `VIMNMX.S8` and `VISET.S8`.
+  - In an int8 residual+ReLU6 kernel: 23.6 µs, against 27.0 with intrinsics
+    and 35.6 with scalar code.
 - **Needs / no gain when.** Data must already be packed int8/int16 in
   registers. No gain for float data.
 
@@ -333,6 +380,12 @@ sm_107f, PTX 9.4. Kernel: [g3_softmax_quant.py](kernels/g3_softmax_quant.py).*
   multiply.
 - **Speeds up.** The quantize step of FP8/FP4 output epilogues, such as
   attention output to MXFP8 or activation quantization for the next GEMM.
+- **Measured ([bench/results_alu.md](bench/results_alu.md)).** No
+  throughput gain (0.99–1.01×), both in an ALU loop and in an MXFP8
+  quantizer. The convert unit is the limit (about 31 conversions/clk/SM),
+  and the removed multiplies ran on another pipe anyway. Its value is
+  exactness, and possibly freeing FMA-pipe slots inside a busier fused
+  epilogue (not measured).
 - **Needs / no gain when.** Power-of-two (UE8M0) scales only. Other scale
   types still need the multiply.
 
@@ -364,6 +417,13 @@ sm_107f, PTX 9.4. Kernel: [g3_softmax_quant.py](kernels/g3_softmax_quant.py).*
   which removes the 2π multiply and its rounding error.
 - **Speeds up.** RoPE and similar trig-heavy epilogues: one fewer
   instruction per angle, and better accuracy at large positions.
+- **Measured ([bench/results_alu.md](bench/results_alu.md)).**
+  - **Speed:** 1.01–1.04×, no real gain. MUFU at 16/clk/SM is the limit,
+    not the two removed multiplies.
+  - **Accuracy:** at RoPE positions up to 128K, the error is about 1e-2 for
+    every variant. It comes from computing `pos × freq` in f32, not from
+    the sine. Only with a hi+lo angle split does `.2pi` show its edge
+    (4.2e-7 vs 5.2e-7).
 - **Needs / no gain when.** Angles must be expressible in turns. It is still
   an approximate instruction, so NumSim matches the GPU within the PTX
   bound, not bit for bit.
@@ -378,6 +438,11 @@ sm_107f, PTX 9.4. Kernel: [g3_softmax_quant.py](kernels/g3_softmax_quant.py).*
   the workaround: rescaling, or reducing in a wider type elsewhere.
 - **Speeds up.** Nothing directly. It lets a kernel keep the fast hardware
   reduction where accuracy previously forced a slower path.
+- **Measured ([bench/results_alu.md](bench/results_alu.md)).** Same speed
+  (±0.5%). The default form flushes subnormal sums to exactly 0, while
+  `.noftz` gives exact sums.
+- **Needs / no gain when.** Only matters when partial sums can be
+  subnormal.
 
 ---
 
@@ -408,6 +473,15 @@ PTX 9.4 (§9.7.10.28.5.2). Kernel:
 - **Speeds up.** Group switches in MoE and grouped GEMM. The win grows with
   the number of groups and shrinks with group size; small ragged groups are
   the best case, e.g. a decode step where each expert sees a few tokens.
+- **Measured ([bench/results_move.md](bench/results_move.md)).**
+  - **Against a device-side tensormap rewrite**, which costs about
+    550–700 ns per switch: override is 2.2–2.8× faster for 1–16-row groups,
+    and 1.25× at 128 rows.
+  - **Against one host-prepared descriptor per group**, it wins only when
+    the descriptors are cold (0.69–0.79× time). With warm descriptors reused
+    across launches, override is 5–17% slower, about +45 ns per load.
+  - Use it instead of device rewrites. Against host descriptors, it mainly
+    saves setup and host-side plumbing.
 - **Needs / no gain when.**
   - With an attribute override, the tile mode must be used, the start
     coordinates must be zero, and the address override is mandatory.
@@ -430,6 +504,20 @@ and `tcgen05.commit`; sm_107f, PTX 9.4. Kernel:
   all 32 CTAs.
 - **Speeds up.** L2-bandwidth-bound kernels where many CTAs consume the same
   tile, such as large-cluster GEMMs or attention over a shared KV block.
+- **Measured ([bench/results_move.md](bench/results_move.md)).**
+  - With a cluster of 8, `.32b` and the 16-bit mask perform identically.
+  - Multicast as written with the documented
+    `mbarrier.arrive.release.cluster...multicast::cluster::32b` release was
+    3–5× *slower* than each CTA loading its own copy: each release costs
+    about 0.5 µs.
+  - With a `.relaxed` arrive it was 4% faster, and only where local loads
+    were L2-bound (32KB tiles × 200 CTAs). That was a diagnostic, not a
+    recommended ordering.
+  - Cluster limits: 8 by default, 28 with non-portable sizes allowed.
+    32 is above the device limit. Clusters >8 launch through the driver
+    once `NON_PORTABLE_CLUSTER_SIZE_ALLOWED` is set, but TIRx cannot set it
+    (STATUS S11).
+  - **On this part, no `.32b`-specific gain is reachable.**
 - **Needs / no gain when.**
   - It needs a cluster larger than 16. Such sizes are non-portable and
     must be launchable; on VR200 through TIRx, clusters of 16 and 32 did
@@ -484,6 +572,18 @@ PTX 9.5, sm_90a+ (not SM107-only). Kernel:
   - The HBM refetches of reused data go away.
 - **Speeds up.** L2-capacity-bound kernels and multi-kernel pipelines that
   reuse weights or KV across steps.
+- **Measured ([bench/results_move.md](bench/results_move.md)).** L2 is
+  112 MiB. Reused weights were 0.25–1× L2, with one L2-worth of streamed
+  data per round.
+  - With no hints, the stream evicts the weights completely.
+  - SM100-style evict_last loads retain almost nothing.
+  - The SM107 evict_last bulk prefetch retains about 2.5M sectors and saves
+    4–9% when weights ≤ 0.5× L2.
+  - Marking the *stream* evict_first is best (0.86×).
+  - With a 70 MiB persisting-L2 set-aside, the prefetch becomes the best
+    hint (0.78–0.88×), but every variant runs 30–45% slower than in the
+    default configuration.
+  - Nothing helps at 1× L2.
 - **Needs / no gain when.** These are hints only. No gain when the working
   set fits L2 anyway, or when nothing is reused.
 
@@ -498,6 +598,12 @@ PTX 9.5, sm_90a+ (not SM107-only). Kernel:
 - **Speeds up.** Irregular gathers, such as an embedding lookup, a
   paged-KV indirection or a MoE token gather, where the next address is
   known early.
+- **Measured ([bench/results_move.md](bench/results_move.md)).** It
+  compiles to a 1-byte load (`LDG.E.U8`).
+  - +11–30% for plain-load gathers from HBM; 1.0–1.25× better than
+    `prefetch.global.L1`.
+  - Slower on L2-resident data, or combined with `ld.global.nc` (down to
+    0.46×).
 - **Needs / no gain when.** The address must really be valid; otherwise the
   behavior is undefined. No gain for TMA-fed tiles.
 
@@ -512,6 +618,9 @@ PTX 9.5, sm_90a+ (not SM107-only). Kernel:
   old `ld.global.nc` / `__ldg` contract with an explicit proxy
   `[VERIFY]`.
 - **Speeds up.** Loads of weights and constants.
+- **Measured ([bench/results_move.md](bench/results_move.md)).** No
+  gain: it compiles to the same plain `LDG.E`. `ld.global.nc`
+  (`LDG.E.CONSTANT`) is 1.16–1.9× faster in the same gather.
 - **Needs / no gain when.** If anything writes the location during the
   kernel, results are undefined.
 
@@ -547,6 +656,18 @@ Kernel: [g5_lamport.py](kernels/g5_lamport.py).*
     the consumer's register check.
 - **Speeds up.** The latency of fine-grained hand-offs: chains of short
   kernels, often overlapped with PDL, and megakernel CTA-to-CTA handoffs.
+- **Measured ([bench/results_sync.md](bench/results_sync.md)).** Two CTAs
+  pass a payload back and forth; times are per round trip.
+  - **Against a flag + fence hand-off:** 64–256B takes 1.8 µs against
+    3.2 µs (1.8× faster); 4KB takes 2.6 µs against 6.4 µs (2.4×).
+  - **Against software Lamport** (polling the data in registers): software
+    is faster up to 1KB (0.8–1.0 µs), because each hardware retry is a whole
+    bulk copy plus a barrier wait, about 3–4 tries per slot. The two tie at
+    4KB in the same domain, and hardware wins 1.3× at 4KB across locality
+    domains.
+  - Hardware latency stays nearly flat as the payload grows.
+  - In short, it replaces flag protocols. Against software Lamport it pays
+    off only for multi-KB payloads or cross-domain hand-offs.
 - **Needs / no gain when.** The producer must follow the rules:
   - never write the sentinel value, e.g. use `cvt .pzo` or an explicit
     `add.rn.f32 +0.0`, since TVMScript folds `v + 0.0` (STATUS S14);
@@ -569,6 +690,17 @@ PTX 9.4.*
   memory. It is the minimum needed to hand a stage back to the TMA.
 - **Speeds up.** The consumer-release step of every TMA ring with generic
   consumers, such as softmax or epilogue warps reading smem.
+- **Measured ([bench/results_sync.md](bench/results_sync.md)).**
+  - **Fence cost:** about 3 cycles, and it compiles to no instruction. The
+    full `fence.proxy.async` costs 122 cycles; the CTA-scoped form costs
+    12–18.
+  - **In a TMA ring with 4 reader warps:**
+    - the full fence cuts throughput 2.3–3.8×;
+    - the read-only release matches no-fence at 2KB tiles;
+    - at 4–8KB tiles it is 3–9% slower than the CTA-scoped fence (cause
+      not found);
+    - the CTA-scoped fence is already within 1–4% of no fence.
+  - So the big win is replacing the *full* fence.
 - **Needs / no gain when.** It is non-cumulative and covers reads only; a
   consumer that also wrote the stage needs the full fence. Racecheck
   already requires a proxy fence at this point (STATUS S15); this fence is
@@ -591,6 +723,12 @@ SM107-only). Kernel: [g5_restricted_wait.py](kernels/g5_restricted_wait.py)
     reading your partials, you may overwrite", a read-only release.
 - **Speeds up.** Hand-offs over aliased buffers, such as split-K workspaces
   and multicast/fabric buffers, at a lower fence cost `[VERIFY]`.
+- **Measured ([bench/results_sync.md](bench/results_sync.md)).**
+  - The bidirectional `fence.proxy.alias` costs about 2082 cycles.
+  - Acquire-only costs 4.5 cycles, and the read-only release 2.7 cycles:
+    large savings.
+  - Release-only `.release.sys` still costs 2032 cycles, because it
+    compiles to a full system memory barrier.
 - **Needs / no gain when.** Only relevant when the buffer is actually
   accessed through aliases.
 
@@ -606,6 +744,10 @@ SM107-only). Kernel: [g5_restricted_wait.py](kernels/g5_restricted_wait.py)
   also have to cover generic accesses.
 - **Speeds up.** Double-buffered epilogues and load-after-store reuse of
   staging buffers.
+- **Measured ([bench/results_sync.md](bench/results_sync.md)).** No
+  gain: it costs exactly the same as `wait_group.read`, and the plain wait
+  is at most 1 cycle slower, for 128B–16KB stores. Its value is semantic
+  (the minimum ordering), not speed, on this part.
 - **Needs / no gain when.** If the next writer is a generic store, this wait
   is insufficient. The `g5_epilogue_neg_restricted_then_generic` control
   shows Racecheck flagging that misuse.
@@ -632,6 +774,21 @@ domain (CUDA Programming Guide §4.8; tvm-tirx #242). Kernel:
   replicated or partitioned per domain, such as decode weights and KV
   pages, and persistent schedulers that keep each domain's work local
   `[VERIFY]`.
+- **Measured ([bench/results_sync.md](bench/results_sync.md)).**
+  - **Topology:** this part has 2 domains of 94 SMs each, plus 12
+    supplemental SMs split 6/6. Domains alternate in SM pairs.
+    Supplemental SMs may report different domain IDs from one launch to the
+    next.
+  - **Domain-pinned replicas:** reading your own domain's copy beats
+    reading the other domain's: 9.30 vs 6.05 TB/s with the whole GPU
+    (1.54×), and 4.79 vs 3.35 TB/s with one domain's CTAs (1.43×).
+  - **Against an ordinary allocation** (8.8–9.3 TB/s): local replicas gain
+    only 0–6%. When only one domain's CTAs run, the ordinary allocation is
+    faster (6.4 vs 4.8 TB/s), because it is spread over both domains'
+    memory.
+  - Takeaway: localize memory together with compute. Localizing memory
+    alone, or reading remote, costs bandwidth.
+  - All needed host APIs are reachable from cuda-python 13.5.
 - **Needs / no gain when.**
   - Replication costs memory capacity.
   - The domain count and SMs per domain depend on the system configuration

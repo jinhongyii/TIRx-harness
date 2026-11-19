@@ -109,7 +109,7 @@ def mc_stream(full_map: T.Ptr(T.TensorMap), slice_map: T.Ptr(T.TensorMap),
         for kt in T.serial({kt_steps}):
             s = kt % {STAGES}
             T.cuda.mbarrier_wait(full.ptr_to([s]), (kt // {STAGES}) % 2)
-            acc[0] = acc[0] + b_st[s, lane * {N} + kt % {N}]
+            acc[0] = acc[0] + b_st[s, lane * {(KB // 32) * N} + kt % {N}]
             T.ptx.fence.proxy.async_.shared__cta()
             T.cuda.warp_sync()
             {release_block}
@@ -132,7 +132,7 @@ def run_variant(variant, nc, ncl, kt_steps, b, maps, nonportable=False, timed=Tr
     torch.cuda.synchronize()
     bn = b.cpu().numpy().reshape(-1, KB, N)[:kt_steps]
     kt = np.arange(kt_steps)
-    ref = bn[kt, :, kt % N].astype(np.float64).sum(0).astype(np.float32)  # (32,)
+    ref = bn[kt, :: KB // 32, kt % N].astype(np.float64).sum(0).astype(np.float32)  # (32,)
     ok = bool(np.allclose(chk.cpu().numpy(), ref[None, :], rtol=1e-5, atol=1e-3))
     if not timed:
         return ok, None

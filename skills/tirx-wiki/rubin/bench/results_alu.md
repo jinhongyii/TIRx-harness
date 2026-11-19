@@ -1,7 +1,183 @@
-# G3 ALU microbenchmarks (agent "alu", VR200 GPU index 1)
+# G3 ALU microbenchmarks: results (agent "alu", VR200 GPU index 1)
 
-Work in progress; raw JSON appended as each benchmark completes.
+Device: NVIDIA VR NVL72 ES, cc 10.7, 200 SMs, nvidia-smi max SM clock 1728 MHz (the current clock can't be
+read under load, so "/clk/SM" figures assume 1728 MHz). TIRx compiles with NVRTC 13.5 and `--use_fast_math`. The
+SASS histograms come from recompiling the generated CUDA with `nvcc -arch=sm_107a -O3 --use_fast_math` in the
+same container and running `cuobjdump -sass`. Each benchmark ran at least twice. Repeat runs agree within ~1%
+(median us; min/max spread in the raw JSON).
 
+Common method (`b3_util.py`). Throughput loops launch one wave: 800 CTAs x 256 threads (4 CTAs/SM, 32
+warps/SM). Each thread holds K independent loop-carried chains (the ILP sweep) and runs 1024-2048 iterations of
+the variant body. The state is written out at the end. All ops are `asm volatile` PTX, and every result feeds
+the next iteration, so nothing can be hoisted or eliminated. The SASS histograms below show the intended
+instruction was emitted. "op" = one element-pair (or one word / one angle) update.
+Calibration: a bare `fma.rn.f32x2` chain runs at 60.9 FFMA2/clk/SM (about the 64/clk FMA-pipe peak), so the
+1728 MHz assumption holds.
+
+## Summary
+
+| feature | loop A (best SM100 way) | loop B (Rubin) | B/A | realistic kernel A -> B | README claim |
+|---|---|---|---|---|---|
+| mixed-precision `fma.rn.f32x2.bf16x2...` + `add.rz.bf16x2.f32x2...` (bf16x2 round trip) | 6.87 T word/s (19.9 /clk/SM) | 9.92-10.3 T (28.7-29.8 /clk/SM) | **1.45-1.67x** | 13.1M pairs, 16 B/pair: 29.3 -> 29.9 us (memory-bound, no gain) | confirmed when issue-bound; nothing when memory-bound (as the README says) |
+| `cvt.rn.satfinite.scaled::n1::ue8m0.{e4m3x2,e2m1x2}.f32` | 10.5 T pair/s (2x FMUL + cvt) | 10.6 T | **1.00-1.01x** (K=2: 0.99x) | MXFP8 quantizer, 52M f32: 47.5 -> 47.5 us | **not observed**: the F2FP convert pipe (~31/clk/SM) is the limit, and the FMULs it removes go to another pipe |
+| `sin/cos.approx.2pi.ftz.f32` | 5.16 T sin/s (FMUL + FMUL.RZ + MUFU) | 5.38 T (MUFU only) | **1.01-1.04x** | RoPE bf16, 8.4M pairs: 9.47 -> 9.40 us | speed: **not observed** (MUFU 16/clk/SM is the limit). Accuracy: only a small gain (see B3.3) |
+| packed int8x4 `add.sat`/`max.relu`/`min` `.s8x4` | intrinsic `__vaddss4/__vmaxs4/__vmins4`: 1.27 T; byte-scalar: 2.0-4.0 T | 8.43-9.17 T (24.4-26.6 /clk/SM) | **6.6-7.3x vs intrinsics, 2.3-4.2x vs scalar** | int8 residual+ReLU6, 13.1M words: scalar 35.6 / intrinsic 27.0 -> **23.6 us** (1.14-1.5x) | **confirmed, larger than stated**: about 7x fewer SASS instructions per word, not 4x |
+| (+ `set.eq.s8x4` mask, chain4) | intrinsic + `__vcmpeq4`: 1.00-1.02 T | 7.57-7.98 T | **7.5-7.8x** | - | confirmed |
+| `.noftz` f32 `red`/`atom` | default: subnormal sums -> **0** | exact sums | throughput identical (+-0.5%) at 1 ... 4M addresses | - | confirmed: a correctness change with no speed cost |
+
+## B3.1 Mixed-precision packed math (`b3_mixed.py`)
+**What is measured.** The per-word op is `w' = bf16_rz(fma(w, g, b) + r)` on a bf16x2 word, fed back each
+iteration.
+- A (SM100 style): unpack bf16x2 to 2x f32 (SHF/IMAD.U32 + LOP3), then `fma.rn.f32x2`, `add.rz.f32x2`, and a
+  `cvt.rz.bf16x2.f32` pack. SASS: `FFMA2 + FADD2.RZ + F2FP.BF16.F32.PACK_AB.RZ + ~2 int`, about 5 instructions per word.
+- B: `fma.rn.f32x2.bf16x2.f32x2.f32x2` + `add.rz.bf16x2.f32x2.f32x2`. SASS: **`FHFMA2.F32` + `FHADD2.BF16`**, 2
+  instructions per word. These are new SASS opcodes, and the conversion is not split back into separate
+  instructions.
+
+A and B are bit-identical by construction. The A == B check passes at every K, and the epilogue matches the
+float64 reference exactly (0 mismatches).
+
+| K chains | A us | B us | C (FFMA2 only) us | A word/clk/SM | B word/clk/SM | B/A |
+|---|---|---|---|---|---|---|
+| 1 | 68.6 | 41.1 | 21.7 | 17.7 | 29.5 | 1.67 |
+| 2 | 124.9 | 81.5 | 40.8 | 19.4 | 29.8 | 1.53 |
+| 4 | 243.1 | 165.9 | 79.8 | 20.0 | 29.3 | 1.47 |
+| 8 | 488.7 | 338.1 | 159.5 | 19.9 | 28.7 | 1.45 |
+
+**Interpretation.** B runs at ~59 instructions/clk/SM, about the FFMA2 rate (61). Both FHFMA2 and FHADD2 seem
+to issue to the same 64-lane/clk FMA pipe, so B is limited by that pipe at 2 instructions per word. A issues
+about 100 instructions/clk/SM, close to the 128/clk issue limit. A is issue-bound and B is FMA-pipe-bound,
+which gives about 1.5x.
+
+**Realistic epilogue** (x bf16x2 + f32x2 residual + per-column g, b; 16 B/pair). With 13.1M pairs, A takes
+29.3 us and B 29.9 us (~7.1 TB/s) in both runs, so the kernel is memory-bound and there is no gain. With 0.8M
+pairs both take ~8-10 us (launch-bound).
+
+## B3.2 Scaled conversion (`b3_scaled.py`)
+**What is measured.** Each chain converts a pair (x0 from state, x1 per-chain) with UE8M0 scale 2^3 or 2^4.
+The code's LSB is fed back into x0 with 1 LOP3, which all variants share. A_mul_cvt = 2x `mul.rn.f32` by the
+inverse scale + `cvt.rn.satfinite.<fmt>.f32`. A_mul2_cvt is the same with `mul.rn.f32x2`. B =
+`cvt...scaled::n1::ue8m0`, which emits SASS `F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C.SCALE_BY_C`. All variants
+are bit-identical, and the MXFP8 quantizer has 0 code / 0 scale mismatches vs the float64 + ml_dtypes reference.
+
+| fmt, K | A_mul2_cvt | A_mul_cvt | B_scaled | B vs A_mul |
+|---|---|---|---|---|
+| e4m3x2, 2 | 98.4 us (24.7/clk/SM) | 81.2 (29.9) | 81.9 (29.6) | 0.99x |
+| e4m3x2, 8 | 397.7 (24.4) | 319.5 (30.4) | 315.7 (30.75) | 1.01x |
+| e2m1x2, 2 | 98.5 | 81.3 | 81.9 | 0.99x |
+| e2m1x2, 8 | 397.6 | 319.4 | 315.7 | 1.01x |
+
+**Interpretation.** All variants cap at ~30.7 conversions/clk/SM, which looks like a quarter-rate F2FP unit
+(32/clk). The multiplies the feature removes run on the FMA pipe in parallel, so they were never the
+bottleneck. B also emits one extra `IMAD.SHL.U32` per cvt, probably from the scale operand: the TIRx wrapper
+does `cvt.u8.u16` of the scale inside the asm block, so it can't be hoisted. That makes B 3 SASS instructions
+per pair against A_mul's 4, but the throughput is the same. The real saving is issue slots and FMA-pipe slots
+that other work in a fused kernel could use. This loop doesn't show that.
+
+A_mul2_cvt (packed FMUL2) is **20% slower** than two scalar FMULs. It needs extra MOVs to form the register
+pair, so FMUL2 is not the right SM100 baseline here.
+
+**Realistic MXFP8 quantizer** (52M f32, 8 lanes x 4 elements per 32-block, amax by shfl): A 47.5 us and B
+47.5 us (5.55 TB/s), memory-bound.
+
+## B3.3 sin/cos .2pi (`b3_trig.py`)
+**Throughput** (K=8; K=2 in parentheses). A = `mul.rn.f32 x2pi` + `sin.approx`, which emits SASS
+`FMUL + FMUL.RZ(x1/2pi) + MUFU.SIN`. B = `sin.approx.2pi`, which emits `MUFU.SIN` only, because MUFU takes turns
+natively. The feature removes two FMULs, not one.
+
+| variant | A us | B us | B/A | B angles/clk/SM |
+|---|---|---|---|---|
+| sin | 325.3 (80.4) | 311.7 (79.6) | 1.04 (1.01) | 15.6 |
+| sin+cos (+FADD) | 626.5 (159.2) | 621.4 (157.0) | 1.01 (1.01) | 7.8 |
+
+MUFU.SIN/COS at 16/clk/SM is the limit, and the FMULs are hidden on the FMA pipe. A RoPE kernel that is MUFU- or
+memory-bound gains nothing. The realistic RoPE (bf16, 131072 tokens x 64 pairs, positions = token index) takes
+A 9.47 us and B 9.40 us (7.1 TB/s, memory-bound). A and B outputs differ in 2233/8.4M bf16 words, which is
+expected from the approximate trig.
+
+**Accuracy vs float64** (head_dim 128, base 1e4, 4096 positions up to 131071; max |err| over sin and cos):
+
+| variant | instruction error (vs sin of the f32 arg it got) | vs exact RoPE, pos < 4K | 4K-32K | 32K-128K |
+|---|---|---|---|---|
+| A_rad_direct (sin.approx(pos*f), no reduction) | up to 1.7e-2 | 5.1e-4 | 4.1e-3 | **1.7e-2** |
+| A_rad_cody_waite (2-constant fma reduction) | 4.7e-7 | 2.1e-4 | 1.9e-3 | 7.6e-3 |
+| A_turn_mul2pi (exact turn reduction, x2pi) | 4.0e-7 | 3.2e-4 | 2.6e-3 | 1.1e-2 |
+| B_turn_2pi (exact turn reduction, .2pi) | **3.4e-7** | 3.2e-4 | 2.6e-3 | 1.1e-2 |
+| B_turn_2pi_noreduce (.2pi on raw turns up to ~2e4) | 3.4e-7 | 3.2e-4 | 2.6e-3 | 1.1e-2 |
+| A_turn_split_mul2pi (hi+lo f32 angle, x2pi) | 4.9e-7 | 4.1e-7 | 4.2e-7 | 5.2e-7 |
+| B_turn_split_2pi (hi+lo f32 angle, .2pi) | 3.4e-7 | 4.2e-7 | 4.2e-7 | **4.2e-7** |
+
+**Interpretation.**
+1. `.2pi` cuts the instruction's own error only slightly (3.4e-7 vs 4.0e-7, from removing the x2pi rounding).
+2. At large positions the error is dominated by the **f32 angle** `pos x freq` (and the f32 rounding of
+   `freq`), not by the 2pi multiply. Every single-f32 variant, `.2pi` included, is about 1e-2 off at 128K.
+   The README line "better accuracy at large positions" holds only if the angle is computed in extended
+   precision. Then `.2pi` gives 4.2e-7 vs 5.2e-7. The split angle costs 2 FMAs + 1 add.
+3. On this part, `.2pi` on unreduced turn counts up to ~2e4 had the same 3.4e-7 error as reduced input, far
+   outside the documented +-50 bound. That is best effort, not guaranteed.
+
+## B3.4 Packed int8x4 (`b3_int8.py`)
+**What is measured.** Each word does `y = min(relu(sat_s8(x + r)), 48)`. chain4 adds a `set.eq` mask that is
+folded back into the state.
+- B emits SASS **`VIADD.S8` + 2x `VIMNMX.S8`** (+ `VISET.BM.EQ.S8` for set.eq), 3-4 instructions per word.
+- The CUDA intrinsics `__vaddss4/__vmaxs4/__vmins4` are emulated on sm_107 with ~22 LOP3/PRMT/IADD per word.
+- The byte-scalar version uses ~20 instructions per word, with the compiler emitting VIMNMX.S16/S32, SGXT and PRMT.
+
+All variants are bit-identical, and the epilogue has 0 mismatches vs numpy.
+
+| bench, K | A_intrinsic | A_scalar | B_packed | B words/clk/SM | B vs intrinsic / scalar |
+|---|---|---|---|---|---|
+| chain3, 2 | 666.6 us | 209.5 | 91.4 | 26.6 | 7.3x / 2.3x |
+| chain3, 8 | 2632.8 | 1678.7 | 398.0 | 24.4 | 6.6x / 4.2x |
+| chain4, 2 | 836.2 | - | 110.8 | 21.9 | 7.5x |
+| chain4, 8 | 3298.3 | - | 420.7 | 23.1 | 7.8x |
+
+**Realistic** (x, res int8 -> y int8, 12 B/word):
+
+| words | A_scalar | A_intrinsic | B_packed |
+|---|---|---|---|
+| 13.1M | 35.6 us (4.4 TB/s) | 27.0 (5.8) | **23.6 (6.65)** |
+| 0.8M | 8.7 | 11.2 | 11.0 |
+
+The 0.8M case is launch-bound. The gain survives in the streaming kernel because the emulated versions are
+ALU-heavy enough to stay below memory bandwidth.
+
+## B3.5 .noftz f32 red/atom (`b3_noftz.py`)
+32768 threads add subnormal increments (k*2^-140) into 64 accumulators:
+
+| start value | red/atom default | red/atom .noftz |
+|---|---|---|
+| 0 | all accumulators **0** (rel err 1.0) | exact (rel err 0) |
+| subnormal 2^-130 | all **0** (the subnormal start value is flushed too) | exact |
+| normal 1e-30 | 1.2e-8 rel (increments are below half an ulp either way) | identical |
+
+Throughput: `red.global.add.f32` vs `.noftz`, 26M reds, normal or subnormal operand, 1 / 64 / 4096 / 4M
+addresses. The times are 45.64 ms / 25.6 ms / 1.552 ms / 136.5 us for both variants (0.57 / 1.03 / 16.9 /
+192 Greds/s), with no difference beyond +-0.5%.
+
+## Caveats and problems found (not fixed; TIRx/harness untouched)
+1. **ptxas 13.5 ICE** (`ptxas fatal: (C7907) Internal compiler error`) on `cvt.rn.satfinite.scaled::n1::ue8m0.*`
+   when the scale register is block-uniform (derived from `blockIdx`). A thread-varying or memory-loaded scale
+   compiles. Under NVRTC the process sometimes dies silently. Repro: `b3_scaled.py` with `sc` taken from
+   `block_idx("x") & 1` (comment in the file).
+2. **TIR arith simplifier bug.** `T.max(T.cast(u32_expr, "int32"), 0)` is simplified to `T.cast(u32_expr, "int32")`.
+   The simplifier assumes `int32(uint32) >= 0`, which is wrong when bit 31 is set. This silently broke the
+   byte-scalar int8 baseline (sign-extend via `(int)(w << 24) >> 24`). Workaround: `T.reinterpret(..., ty="int32")`.
+   Minimal repro: `y[t] = T.max(T.shift_right(T.cast(T.shift_left(a, T.uint32(24)), "int32"), 24), 0)` with
+   `a: uint32` generates `((int)(a << 24)) >> 24`, without the max.
+3. A subnormal f32 literal (`T.float32(1e-40)`) generates a hex-float constant that NVRTC rejects ("floating
+   constant is out of range"). Workaround: pass the value at run time.
+4. The per-clock figures assume the 1728 MHz max clock. The FFMA2 calibration (60.9/clk vs 64 peak) suggests the
+   clock was close to that. In-kernel `clock64` of CTA 0 was not a reliable span measure, so it is listed as
+   informational only.
+5. In the mixed-precision loop, nvcc fully unrolled B but kept A as a loop with 8 chains per iteration. The loop
+   overhead is <=3 instructions per 40, which is negligible.
+6. Throughput loops isolate the instruction. A fused production epilogue (e.g. FA softmax + MXFP8 quantize) could
+   still benefit from the issue and FMA-pipe slots that scaled cvt and `.2pi` free up. That was not measured
+   here.
+
+---
+# Raw JSON lines (each run; earlier runs with known bugs are labelled)
 ## B3.1 Mixed-precision packed math (`b3_mixed.py`) — run 1 raw
 ```
 {"feature": "mixed_precision_packed", "device": {"device": "NVIDIA VR NVL72 ES", "cc": [10, 7], "sms": 200, "l2_bytes": 117440512}}
@@ -202,4 +378,80 @@ Note: with a block-uniform (blockIdx-derived) scale register ptxas 13.5 hits `pt
 {"feature": "packed_int8x4", "bench": "epilogue", "variant": "A_scalar", "nwords": 13107200, "us_median": 35.57, "us_min": 35.315, "us_max": 35.995, "GBps": 4421.9, "mismatch_vs_ref": 0, "sass": null}
 {"feature": "packed_int8x4", "bench": "epilogue", "variant": "A_intrinsic", "nwords": 13107200, "us_median": 26.982, "us_min": 26.877, "us_max": 27.304, "GBps": 5829.3, "mismatch_vs_ref": 0, "sass": null}
 {"feature": "packed_int8x4", "bench": "epilogue", "variant": "B_packed", "nwords": 13107200, "us_median": 23.643, "us_min": 23.592, "us_max": 24.085, "GBps": 6652.6, "mismatch_vs_ref": 0, "sass": null}
+```
+
+## B3.2 run 2 raw (repeat)
+```
+{"feature": "cvt_scaled_ue8m0", "device": {"device": "NVIDIA VR NVL72 ES", "cc": [10, 7], "sms": 200, "l2_bytes": 117440512}, "sm_mhz_now": "120", "sm_mhz_max": "1728", "sm_mhz_app": "[Requested functionality has been deprecated]"}
+{"feature": "cvt_scaled_ue8m0", "bench": "loop", "fmt": "e4m3x2", "variant": "A_mul2_cvt", "K_chains": 2, "iters": 2048, "grid": 800, "unit": "pair conversions", "us_median": 98.747, "us_min": 98.693, "us_max": 99.088, "gops_per_s": 8495.1, "gops_per_s_per_sm": 42.48, "loop_cycles_cta0": 45454, "ops_per_sm_per_clk_at_mhz": 24.58, "assumed_mhz": 1728.0, "sass": null}
+{"feature": "cvt_scaled_ue8m0", "bench": "loop", "fmt": "e4m3x2", "variant": "A_mul_cvt", "K_chains": 2, "iters": 2048, "grid": 800, "unit": "pair conversions", "us_median": 81.373, "us_min": 81.16, "us_max": 81.59, "gops_per_s": 10308.8, "gops_per_s_per_sm": 51.54, "loop_cycles_cta0": 34702, "ops_per_sm_per_clk_at_mhz": 29.83, "assumed_mhz": 1728.0, "sass": null}
+{"feature": "cvt_scaled_ue8m0", "bench": "loop", "fmt": "e4m3x2", "variant": "B_scaled_cvt", "K_chains": 2, "iters": 2048, "grid": 800, "unit": "pair conversions", "us_median": 82.058, "us_min": 82.045, "us_max": 82.246, "gops_per_s": 10222.8, "gops_per_s_per_sm": 51.11, "loop_cycles_cta0": 35683, "ops_per_sm_per_clk_at_mhz": 29.58, "assumed_mhz": 1728.0, "sass": null}
+{"feature": "cvt_scaled_ue8m0", "bench": "loop", "fmt": "e4m3x2", "K_chains": 2, "A_eq_B_bitexact": {"A_mul2_cvt": true, "A_mul_cvt": true, "B_scaled_cvt": true}, "state_changed": false}
+{"feature": "cvt_scaled_ue8m0", "bench": "loop", "fmt": "e4m3x2", "variant": "A_mul2_cvt", "K_chains": 8, "iters": 2048, "grid": 800, "unit": "pair conversions", "us_median": 397.717, "us_min": 397.554, "us_max": 398.944, "gops_per_s": 8436.8, "gops_per_s_per_sm": 42.18, "loop_cycles_cta0": 169257, "ops_per_sm_per_clk_at_mhz": 24.41, "assumed_mhz": 1728.0, "sass": {"LOP3.LUT": 19, "FMUL2": 16, "F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C": 16, "NOP": 12, "LDG.E.CONSTANT": 8, "STG.E": 8, "MOV": 7, "LDC.64": 3, "IMAD.WIDE.U32": 2, "LDC": 1, "S2R": 1, "S2UR": 1, "LDCU.64": 1, "USHF.L.U32": 1, "CS2UR": 1, "IMAD.SHL.U32": 1, "HFMA2": 1, "UMOV": 1, "I2FP.F32.U32": 1, "FFMA.FTZ": 1, "IADD": 1, "UIADD3": 1, "UISETP.NE.U32.AND": 1, "BRA.U": 1, "ISETP.NE.U32.AND": 1, "CS2R": 1, "IADD.64": 1, "STG.E.64": 1, "EXIT": 1, "BRA": 1}}
+{"feature": "cvt_scaled_ue8m0", "bench": "loop", "fmt": "e4m3x2", "variant": "A_mul_cvt", "K_chains": 8, "iters": 2048, "grid": 800, "unit": "pair conversions", "us_median": 319.754, "us_min": 319.477, "us_max": 320.306, "gops_per_s": 10493.8, "gops_per_s_per_sm": 52.47, "loop_cycles_cta0": 135519, "ops_per_sm_per_clk_at_mhz": 30.36, "assumed_mhz": 1728.0, "sass": {"LOP3.LUT": 35, "FMUL": 33, "F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C": 32, "NOP": 10, "LDG.E.CONSTANT": 8, "STG.E": 8, "LDC.64": 3, "IMAD.WIDE.U32": 2, "LDC": 1, "S2R": 1, "S2UR": 1, "LDCU.64": 1, "USHF.L.U32": 1, "CS2UR": 1, "IMAD.SHL.U32": 1, "HFMA2": 1, "UMOV": 1, "I2FP.F32.U32": 1, "IADD": 1, "FFMA.FTZ": 1, "UIADD3": 1, "UISETP.NE.U32.AND": 1, "BRA.U": 1, "ISETP.NE.U32.AND": 1, "CS2R": 1, "IADD.64": 1, "STG.E.64": 1, "EXIT": 1, "BRA": 1}}
+{"feature": "cvt_scaled_ue8m0", "bench": "loop", "fmt": "e4m3x2", "variant": "B_scaled_cvt", "K_chains": 8, "iters": 2048, "grid": 800, "unit": "pair conversions", "us_median": 315.834, "us_min": 315.757, "us_max": 316.886, "gops_per_s": 10624.1, "gops_per_s_per_sm": 53.12, "loop_cycles_cta0": 133913, "ops_per_sm_per_clk_at_mhz": 30.74, "assumed_mhz": 1728.0, "sass": {"LOP3.LUT": 36, "IMAD.SHL.U32": 32, "F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C.SCALE_BY_C": 32, "NOP": 12, "LDG.E.CONSTANT": 8, "STG.E": 8, "LDC.64": 3, "IMAD.WIDE.U32": 2, "LDC": 1, "S2R": 1, "S2UR": 1, "LDCU.64": 1, "USHF.L.U32": 1, "CS2UR": 1, "HFMA2": 1, "UMOV": 1, "I2FP.F32.U32": 1, "FFMA.FTZ": 1, "UIADD3": 1, "UISETP.NE.U32.AND": 1, "BRA.U": 1, "ISETP.NE.U32.AND": 1, "CS2R": 1, "IADD.64": 1, "STG.E.64": 1, "EXIT": 1, "BRA": 1}}
+{"feature": "cvt_scaled_ue8m0", "bench": "loop", "fmt": "e4m3x2", "K_chains": 8, "A_eq_B_bitexact": {"A_mul2_cvt": true, "A_mul_cvt": true, "B_scaled_cvt": true}, "state_changed": false}
+{"feature": "cvt_scaled_ue8m0", "bench": "loop", "fmt": "e2m1x2", "variant": "A_mul2_cvt", "K_chains": 2, "iters": 2048, "grid": 800, "unit": "pair conversions", "us_median": 98.781, "us_min": 98.486, "us_max": 99.294, "gops_per_s": 8492.1, "gops_per_s_per_sm": 42.46, "loop_cycles_cta0": 46513, "ops_per_sm_per_clk_at_mhz": 24.57, "assumed_mhz": 1728.0, "sass": null}
+{"feature": "cvt_scaled_ue8m0", "bench": "loop", "fmt": "e2m1x2", "variant": "A_mul_cvt", "K_chains": 2, "iters": 2048, "grid": 800, "unit": "pair conversions", "us_median": 81.368, "us_min": 81.126, "us_max": 81.618, "gops_per_s": 10309.5, "gops_per_s_per_sm": 51.55, "loop_cycles_cta0": 34644, "ops_per_sm_per_clk_at_mhz": 29.83, "assumed_mhz": 1728.0, "sass": null}
+{"feature": "cvt_scaled_ue8m0", "bench": "loop", "fmt": "e2m1x2", "variant": "B_scaled_cvt", "K_chains": 2, "iters": 2048, "grid": 800, "unit": "pair conversions", "us_median": 82.093, "us_min": 81.837, "us_max": 82.432, "gops_per_s": 10218.4, "gops_per_s_per_sm": 51.09, "loop_cycles_cta0": 35162, "ops_per_sm_per_clk_at_mhz": 29.57, "assumed_mhz": 1728.0, "sass": null}
+{"feature": "cvt_scaled_ue8m0", "bench": "loop", "fmt": "e2m1x2", "K_chains": 2, "A_eq_B_bitexact": {"A_mul2_cvt": true, "A_mul_cvt": true, "B_scaled_cvt": true}, "state_changed": false}
+{"feature": "cvt_scaled_ue8m0", "bench": "loop", "fmt": "e2m1x2", "variant": "A_mul2_cvt", "K_chains": 8, "iters": 2048, "grid": 800, "unit": "pair conversions", "us_median": 397.949, "us_min": 397.598, "us_max": 398.984, "gops_per_s": 8431.8, "gops_per_s_per_sm": 42.16, "loop_cycles_cta0": 169230, "ops_per_sm_per_clk_at_mhz": 24.4, "assumed_mhz": 1728.0, "sass": {"LOP3.LUT": 19, "FMUL2": 16, "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C": 16, "NOP": 12, "LDG.E.CONSTANT": 8, "STG.E": 8, "MOV": 7, "LDC.64": 3, "IMAD.WIDE.U32": 2, "LDC": 1, "S2R": 1, "S2UR": 1, "LDCU.64": 1, "USHF.L.U32": 1, "CS2UR": 1, "IMAD.SHL.U32": 1, "HFMA2": 1, "UMOV": 1, "I2FP.F32.U32": 1, "FFMA.FTZ": 1, "IADD": 1, "UIADD3": 1, "UISETP.NE.U32.AND": 1, "BRA.U": 1, "ISETP.NE.U32.AND": 1, "CS2R": 1, "IADD.64": 1, "STG.E.64": 1, "EXIT": 1, "BRA": 1}}
+{"feature": "cvt_scaled_ue8m0", "bench": "loop", "fmt": "e2m1x2", "variant": "A_mul_cvt", "K_chains": 8, "iters": 2048, "grid": 800, "unit": "pair conversions", "us_median": 319.635, "us_min": 319.403, "us_max": 320.438, "gops_per_s": 10497.7, "gops_per_s_per_sm": 52.49, "loop_cycles_cta0": 135542, "ops_per_sm_per_clk_at_mhz": 30.38, "assumed_mhz": 1728.0, "sass": {"LOP3.LUT": 35, "FMUL": 33, "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C": 32, "NOP": 10, "LDG.E.CONSTANT": 8, "STG.E": 8, "LDC.64": 3, "IMAD.WIDE.U32": 2, "LDC": 1, "S2R": 1, "S2UR": 1, "LDCU.64": 1, "USHF.L.U32": 1, "CS2UR": 1, "IMAD.SHL.U32": 1, "HFMA2": 1, "UMOV": 1, "I2FP.F32.U32": 1, "FFMA.FTZ": 1, "IADD": 1, "UIADD3": 1, "UISETP.NE.U32.AND": 1, "BRA.U": 1, "ISETP.NE.U32.AND": 1, "CS2R": 1, "IADD.64": 1, "STG.E.64": 1, "EXIT": 1, "BRA": 1}}
+{"feature": "cvt_scaled_ue8m0", "bench": "loop", "fmt": "e2m1x2", "variant": "B_scaled_cvt", "K_chains": 8, "iters": 2048, "grid": 800, "unit": "pair conversions", "us_median": 315.918, "us_min": 315.672, "us_max": 316.589, "gops_per_s": 10621.2, "gops_per_s_per_sm": 53.11, "loop_cycles_cta0": 133933, "ops_per_sm_per_clk_at_mhz": 30.73, "assumed_mhz": 1728.0, "sass": {"LOP3.LUT": 36, "IMAD.SHL.U32": 32, "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C.SCALE_BY_C": 32, "NOP": 12, "LDG.E.CONSTANT": 8, "STG.E": 8, "LDC.64": 3, "IMAD.WIDE.U32": 2, "LDC": 1, "S2R": 1, "S2UR": 1, "LDCU.64": 1, "USHF.L.U32": 1, "CS2UR": 1, "HFMA2": 1, "UMOV": 1, "I2FP.F32.U32": 1, "FFMA.FTZ": 1, "UIADD3": 1, "UISETP.NE.U32.AND": 1, "BRA.U": 1, "ISETP.NE.U32.AND": 1, "CS2R": 1, "IADD.64": 1, "STG.E.64": 1, "EXIT": 1, "BRA": 1}}
+{"feature": "cvt_scaled_ue8m0", "bench": "loop", "fmt": "e2m1x2", "K_chains": 8, "A_eq_B_bitexact": {"A_mul2_cvt": true, "A_mul_cvt": true, "B_scaled_cvt": true}, "state_changed": false}
+{"feature": "cvt_scaled_ue8m0", "bench": "mxfp8_quant", "variant": "A", "n": 3276800, "us_median": 9.874, "us_min": 9.806, "us_max": 10.667, "GBps": 1669.7, "Gelem_per_s": 331.9, "q_mismatch_vs_ref": 0, "scale_mismatch_vs_ref": 0, "sass": {"FSETP.NAN.FTZ.AND": 24, "FSETP.GT.FTZ.AND": 24, "FSEL": 20, "LDG.E.CONSTANT": 16, "FADD.FTZ": 16, "SHFL.BFLY": 12, "LOP3.LUT": 8, "FMUL2": 8, "F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C": 8, "NOP": 8, "IADD.64": 5, "SEL": 4, "IADD": 4, "PRMT": 4, "LEA.HI": 4, "STG.E": 4, "STG.E.U8": 4, "USHF.L.U32": 3, "LDCU.64": 2, "LDC.64": 2, "IMAD.WIDE.U32": 2, "EXIT": 2, "LDC": 1, "S2R": 1, "S2UR": 1, "IMAD.SHL.U32": 1, "ISETP.NE.U32.AND": 1, "SHF.R.U32.HI": 1, "HFMA2": 1, "BRA": 1}}
+{"feature": "cvt_scaled_ue8m0", "bench": "mxfp8_quant", "variant": "B", "n": 3276800, "us_median": 10.0, "us_min": 9.638, "us_max": 11.243, "GBps": 1648.6, "Gelem_per_s": 327.7, "q_mismatch_vs_ref": 0, "scale_mismatch_vs_ref": 0, "sass": {"FSETP.NAN.FTZ.AND": 24, "FSETP.GT.FTZ.AND": 24, "FSEL": 20, "LDG.E.CONSTANT": 16, "FADD.FTZ": 16, "SHFL.BFLY": 12, "NOP": 12, "IMAD.SHL.U32": 9, "LOP3.LUT": 8, "F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C.SCALE_BY_C": 8, "IADD.64": 5, "SEL": 4, "LEA.HI": 4, "PRMT": 4, "STG.E": 4, "STG.E.U8": 4, "USHF.L.U32": 3, "LDCU.64": 2, "LDC.64": 2, "IMAD.WIDE.U32": 2, "EXIT": 2, "LDC": 1, "S2R": 1, "S2UR": 1, "SHF.R.U32.HI": 1, "HFMA2": 1, "ISETP.NE.U32.AND": 1, "BRA": 1}}
+{"feature": "cvt_scaled_ue8m0", "bench": "mxfp8_quant", "n": 3276800, "A_eq_B_bitexact": true}
+{"feature": "cvt_scaled_ue8m0", "bench": "mxfp8_quant", "variant": "A", "n": 52428800, "us_median": 47.517, "us_min": 47.186, "us_max": 48.416, "GBps": 5551.3, "Gelem_per_s": 1103.4, "q_mismatch_vs_ref": 0, "scale_mismatch_vs_ref": 0, "sass": null}
+{"feature": "cvt_scaled_ue8m0", "bench": "mxfp8_quant", "variant": "B", "n": 52428800, "us_median": 47.51, "us_min": 47.126, "us_max": 48.533, "GBps": 5552.1, "Gelem_per_s": 1103.5, "q_mismatch_vs_ref": 0, "scale_mismatch_vs_ref": 0, "sass": null}
+{"feature": "cvt_scaled_ue8m0", "bench": "mxfp8_quant", "n": 52428800, "A_eq_B_bitexact": true}
+```
+
+## B3.5 .noftz red/atom (`b3_noftz.py`) runs 1 and 2 raw
+```
+{"feature": "noftz_f32_red_atom", "device": {"device": "NVIDIA VR NVL72 ES", "cc": [10, 7], "sms": 200, "l2_bytes": 117440512}}
+{"feature": "noftz_f32_red_atom", "bench": "subnormal_sum", "variant": "red_default", "start": "zero", "exact_mean": 1.1732971148302262e-38, "got_mean": 0.0, "max_rel_err": 1.0, "all_zero": true}
+{"feature": "noftz_f32_red_atom", "bench": "subnormal_sum", "variant": "red_noftz", "start": "zero", "exact_mean": 1.1732971148302262e-38, "got_mean": 1.1732971148302262e-38, "max_rel_err": 0.0, "all_zero": false}
+{"feature": "noftz_f32_red_atom", "bench": "subnormal_sum", "variant": "atom_default", "start": "zero", "exact_mean": 1.1732971148302262e-38, "got_mean": 0.0, "max_rel_err": 1.0, "all_zero": true}
+{"feature": "noftz_f32_red_atom", "bench": "subnormal_sum", "variant": "atom_noftz", "start": "zero", "exact_mean": 1.1732971148302262e-38, "got_mean": 1.1732971148302262e-38, "max_rel_err": 0.0, "all_zero": false}
+{"feature": "noftz_f32_red_atom", "bench": "subnormal_sum", "variant": "red_default", "start": "subnormal", "exact_mean": 1.2467655117566192e-38, "got_mean": 0.0, "max_rel_err": 1.0, "all_zero": true}
+{"feature": "noftz_f32_red_atom", "bench": "subnormal_sum", "variant": "red_noftz", "start": "subnormal", "exact_mean": 1.2467655117566192e-38, "got_mean": 1.2467655117566192e-38, "max_rel_err": 0.0, "all_zero": false}
+{"feature": "noftz_f32_red_atom", "bench": "subnormal_sum", "variant": "atom_default", "start": "subnormal", "exact_mean": 1.2467655117566192e-38, "got_mean": 0.0, "max_rel_err": 1.0, "all_zero": true}
+{"feature": "noftz_f32_red_atom", "bench": "subnormal_sum", "variant": "atom_noftz", "start": "subnormal", "exact_mean": 1.2467655117566192e-38, "got_mean": 1.2467655117566192e-38, "max_rel_err": 0.0, "all_zero": false}
+{"feature": "noftz_f32_red_atom", "bench": "subnormal_sum", "variant": "red_default", "start": "normal_1e-30", "exact_mean": 1.000000014904048e-30, "got_mean": 1.0000000031710769e-30, "max_rel_err": 1.234182953439989e-08, "all_zero": false}
+{"feature": "noftz_f32_red_atom", "bench": "subnormal_sum", "variant": "red_noftz", "start": "normal_1e-30", "exact_mean": 1.000000014904048e-30, "got_mean": 1.0000000031710769e-30, "max_rel_err": 1.234182953439989e-08, "all_zero": false}
+{"feature": "noftz_f32_red_atom", "bench": "subnormal_sum", "variant": "atom_default", "start": "normal_1e-30", "exact_mean": 1.000000014904048e-30, "got_mean": 1.0000000031710769e-30, "max_rel_err": 1.234182953439989e-08, "all_zero": false}
+{"feature": "noftz_f32_red_atom", "bench": "subnormal_sum", "variant": "atom_noftz", "start": "normal_1e-30", "exact_mean": 1.000000014904048e-30, "got_mean": 1.0000000031710769e-30, "max_rel_err": 1.234182953439989e-08, "all_zero": false}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_default", "addresses": 1, "value": "1.0", "reds": 26214400, "us_median": 45644.119, "us_min": 45641.382, "us_max": 45648.669, "Greds_per_s": 0.57}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_noftz", "addresses": 1, "value": "1.0", "reds": 26214400, "us_median": 45643.109, "us_min": 45641.159, "us_max": 45647.247, "Greds_per_s": 0.57}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_default", "addresses": 1, "value": "subnormal_1e-40", "reds": 26214400, "us_median": 45643.951, "us_min": 45640.619, "us_max": 45644.443, "Greds_per_s": 0.57}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_noftz", "addresses": 1, "value": "subnormal_1e-40", "reds": 26214400, "us_median": 45643.219, "us_min": 45639.636, "us_max": 45647.903, "Greds_per_s": 0.57}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_default", "addresses": 64, "value": "1.0", "reds": 26214400, "us_median": 25735.028, "us_min": 25548.749, "us_max": 25973.648, "Greds_per_s": 1.02}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_noftz", "addresses": 64, "value": "1.0", "reds": 26214400, "us_median": 25594.867, "us_min": 25311.885, "us_max": 25629.327, "Greds_per_s": 1.02}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_default", "addresses": 64, "value": "subnormal_1e-40", "reds": 26214400, "us_median": 25795.566, "us_min": 25675.418, "us_max": 25855.612, "Greds_per_s": 1.02}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_noftz", "addresses": 64, "value": "subnormal_1e-40", "reds": 26214400, "us_median": 25731.076, "us_min": 25526.982, "us_max": 25833.353, "Greds_per_s": 1.02}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_default", "addresses": 4096, "value": "1.0", "reds": 26214400, "us_median": 1552.995, "us_min": 1552.557, "us_max": 1553.731, "Greds_per_s": 16.88}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_noftz", "addresses": 4096, "value": "1.0", "reds": 26214400, "us_median": 1551.779, "us_min": 1550.912, "us_max": 1552.39, "Greds_per_s": 16.89}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_default", "addresses": 4096, "value": "subnormal_1e-40", "reds": 26214400, "us_median": 1553.664, "us_min": 1553.059, "us_max": 1555.526, "Greds_per_s": 16.87}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_noftz", "addresses": 4096, "value": "subnormal_1e-40", "reds": 26214400, "us_median": 1551.891, "us_min": 1551.162, "us_max": 1553.696, "Greds_per_s": 16.89}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_default", "addresses": 4194304, "value": "1.0", "reds": 26214400, "us_median": 136.79, "us_min": 135.168, "us_max": 138.08, "Greds_per_s": 191.64}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_noftz", "addresses": 4194304, "value": "1.0", "reds": 26214400, "us_median": 136.685, "us_min": 135.85, "us_max": 137.443, "Greds_per_s": 191.79}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_default", "addresses": 4194304, "value": "subnormal_1e-40", "reds": 26214400, "us_median": 136.429, "us_min": 135.696, "us_max": 137.178, "Greds_per_s": 192.15}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_noftz", "addresses": 4194304, "value": "subnormal_1e-40", "reds": 26214400, "us_median": 136.602, "us_min": 135.424, "us_max": 137.789, "Greds_per_s": 191.9}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_default", "addresses": 1, "value": "1.0", "reds": 26214400, "us_median": 45635.33, "us_min": 45610.849, "us_max": 45642.74, "Greds_per_s": 0.57}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_noftz", "addresses": 1, "value": "1.0", "reds": 26214400, "us_median": 45641.589, "us_min": 45636.713, "us_max": 45642.471, "Greds_per_s": 0.57}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_default", "addresses": 1, "value": "subnormal_1e-40", "reds": 26214400, "us_median": 45641.089, "us_min": 45639.417, "us_max": 45644.031, "Greds_per_s": 0.57}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_noftz", "addresses": 1, "value": "subnormal_1e-40", "reds": 26214400, "us_median": 45641.974, "us_min": 45637.369, "us_max": 45667.807, "Greds_per_s": 0.57}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_default", "addresses": 64, "value": "1.0", "reds": 26214400, "us_median": 25572.087, "us_min": 25476.55, "us_max": 25694.431, "Greds_per_s": 1.03}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_noftz", "addresses": 64, "value": "1.0", "reds": 26214400, "us_median": 25524.185, "us_min": 25438.809, "us_max": 25767.261, "Greds_per_s": 1.03}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_default", "addresses": 64, "value": "subnormal_1e-40", "reds": 26214400, "us_median": 25680.475, "us_min": 25487.199, "us_max": 25833.682, "Greds_per_s": 1.02}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_noftz", "addresses": 64, "value": "subnormal_1e-40", "reds": 26214400, "us_median": 25707.553, "us_min": 25425.337, "us_max": 26019.885, "Greds_per_s": 1.02}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_default", "addresses": 4096, "value": "1.0", "reds": 26214400, "us_median": 1553.05, "us_min": 1552.57, "us_max": 1554.378, "Greds_per_s": 16.88}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_noftz", "addresses": 4096, "value": "1.0", "reds": 26214400, "us_median": 1551.942, "us_min": 1550.762, "us_max": 1553.539, "Greds_per_s": 16.89}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_default", "addresses": 4096, "value": "subnormal_1e-40", "reds": 26214400, "us_median": 1554.179, "us_min": 1552.88, "us_max": 1556.842, "Greds_per_s": 16.87}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_noftz", "addresses": 4096, "value": "subnormal_1e-40", "reds": 26214400, "us_median": 1551.965, "us_min": 1551.658, "us_max": 1553.872, "Greds_per_s": 16.89}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_default", "addresses": 4194304, "value": "1.0", "reds": 26214400, "us_median": 136.403, "us_min": 135.485, "us_max": 139.418, "Greds_per_s": 192.18}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_noftz", "addresses": 4194304, "value": "1.0", "reds": 26214400, "us_median": 136.138, "us_min": 135.693, "us_max": 138.394, "Greds_per_s": 192.56}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_default", "addresses": 4194304, "value": "subnormal_1e-40", "reds": 26214400, "us_median": 136.138, "us_min": 135.494, "us_max": 137.603, "Greds_per_s": 192.56}
+{"feature": "noftz_f32_red_atom", "bench": "red_throughput", "variant": "red_noftz", "addresses": 4194304, "value": "subnormal_1e-40", "reds": 26214400, "us_median": 136.397, "us_min": 135.738, "us_max": 137.942, "Greds_per_s": 192.19}
 ```

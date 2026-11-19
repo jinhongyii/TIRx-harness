@@ -7,6 +7,8 @@
    (contention: M=1 all on one word ... M=4M no reuse).  red default vs red .noftz.
 """
 
+import sys
+
 import numpy as np
 
 from b3_util import BLOCK, build
@@ -38,13 +40,13 @@ def k(inc: T.Tensor(({nthreads},), "float32"), acc: T.Tensor(({nacc},), "float32
 def throughput_src(op, grid, reps, m):
     return f"""
 @T.function
-def k(acc: T.Tensor(({m},), "float32"), sink: T.Tensor(({grid * BLOCK},), "float32")):
+def k(acc: T.Tensor(({m},), "float32"), sink: T.Tensor(({grid * BLOCK},), "float32"), val: T.Tensor((1,), "float32")):
     T.device_entry(launch=T.cuda.LaunchConfig(grid={grid}, block={BLOCK}))
     gid = T.cuda.block_idx("x") * {BLOCK} + T.cuda.thread_idx("x")
     old = T.alloc_local((1,), "float32")
     old[0] = T.float32(0)
     for r in T.serial({reps}):
-        {OPS[op].format(idx=f"(gid * {reps} + r) % {m}", val="T.float32(1.0e-40)")}
+        {OPS[op].format(idx=f"(gid * {reps} + r) % {m}", val="val[0]")}
     sink[gid] = old[0]
 """
 
@@ -58,7 +60,7 @@ def main():
     sub = np.float32(2.0 ** -140)  # subnormal (min normal is 2^-126)
     rng = np.random.default_rng(5)
     inc = (sub * rng.integers(1, 64, nthreads)).astype(np.float32)
-    for start_name, start in (("zero", 0.0), ("subnormal", float(np.float32(2.0 ** -130))), ("normal_1e-30", 1e-30)):
+    for start_name, start in () if "--tp-only" in sys.argv else (("zero", 0.0), ("subnormal", float(np.float32(2.0 ** -130))), ("normal_1e-30", 1e-30)):
         acc0 = np.full(nacc, start, np.float32)
         exact = acc0.astype(np.float64) + np.bincount(np.arange(nthreads) % nacc, weights=inc.astype(np.float64),
                                                       minlength=nacc)
@@ -75,14 +77,22 @@ def main():
 
     grid = info["sms"] * 8
     reps = 64
-    for m in (1, 64, 4096, 1 << 22):
-        for op in ("red_default", "red_noftz"):
-            exe, cuda = build(throughput_src(op, grid, reps, m))
+    # value passed at run time (a subnormal f32 literal in the source fails NVRTC: "floating constant is out of range")
+    for m, op, vname in [(m, op, vn) for m in (1, 64, 4096, 1 << 22) for vn in ("1.0", "subnormal_1e-40")
+                         for op in ("red_default", "red_noftz")]:
+        if True:
+            try:
+                exe, cuda = build(throughput_src(op, grid, reps, m))
+            except BaseException as e:  # noqa: BLE001
+                emit({"feature": FEATURE, "bench": "red_throughput", "variant": op, "addresses": m,
+                      "build_error": f"{type(e).__name__}: {str(e)[-1200:]}"})
+                continue
             dacc = torch.zeros(m, dtype=torch.float32, device="cuda")
             sink = torch.zeros(grid * BLOCK, dtype=torch.float32, device="cuda")
-            t = time_launches(exe, dacc, sink, warmup=3, iters=10, repeats=5)
+            dval = torch.tensor([1.0 if vname == "1.0" else 1e-40], dtype=torch.float32, device="cuda")
+            t = time_launches(exe, dacc, sink, dval, warmup=3, iters=10, repeats=5)
             n = grid * BLOCK * reps
-            emit({"feature": FEATURE, "bench": "red_throughput", "variant": op, "addresses": m, "reds": n, **t,
+            emit({"feature": FEATURE, "bench": "red_throughput", "variant": op, "addresses": m, "value": vname, "reds": n, **t,
                   "Greds_per_s": round(n / (t["us_median"] * 1e3), 2)})
 
 

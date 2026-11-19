@@ -3,6 +3,21 @@
 Device: NVIDIA VR NVL72 ES, cc 10.7, 200 SMs, L2 112 MiB. CUDA 13.5 container, TIRx runtime overlay.
 Timing: CUDA events, median of 5 repeats x 10 launches (common.time_launches); spread = min..max of the 5.
 
+## Summary
+
+| # | Feature | File | Verdict | Headline (A -> B) |
+|---|---|---|---|---|
+| B1 | oversized smem (deeper TMA ring) | `b1_oversized_smem_stages.py` | confirmed only when few SMs stream; no gain at full chip | 200 SMs: 9.7 TB/s with 4 stages = 10 stages. 50 SMs light consumer: 6929 -> 8737 GB/s (+26%) |
+| B2 | `collector::b` | `b2_collector_b.py` | confirmed in a narrow window (smem-read-bound `ss` MMAs, 64 <= N < 128) | N=96: 56.05 -> 48.05 cyc/MMA (+15%), N=64 +6%, N>=128 or TMEM-A: 0% |
+| B3 | `commit.sync_restrict::shared::read::mma::a` | `b2_commit_restrict_a.py` | confirmed at 1-3 A stages | N=256, 2 stages: 566 -> 493 ns per k-tile (+15%); >= 4 stages: 0% |
+| B4 | `decompress::lut::b` | `b2_lut_b.py` | confirmed, smaller than the README's 8/3x | 1.35x at equal stages, 1.48x at equal smem (170.9 -> 115.6 us) |
+| B5 | `kind::ti16` vs int8 slices | `b2_collector_b.py --kinds ti16 i8` | baseline not runnable on SM107 | ti16 = f16 rate (2.48 POPS); `kind::i8` fails to compile/load for sm_107a |
+
+Cross-cutting observation: three different kernels (B1 HBM stream at 200 SMs, B3 L2-resident refills, B4
+weights + L2 activations) all top out at ~9.1-9.8 TB/s aggregate TMA ingest. So ~9.7 TB/s may be a
+fabric/ingest ceiling of this ES part rather than HBM peak; torch copy_ reaches 8.2 TB/s (read+write).
+The benchmark kernels were not run through Synccheck/Racecheck/NumSim; correctness is the per-row GPU-vs-reference check.
+
 ## B1: oversized shared memory -> deeper TMA ring (`b1_oversized_smem_stages.py`)
 
 **What.** One CTA per SM, 160 threads. One producer thread streams this CTA's tiles of a 1.07 GB int32
@@ -44,6 +59,22 @@ Grid = CTAs, one per SM; fewer active SMs means each SM must sustain more bytes 
 All rows correct. References on the same GPU: torch copy_ of 1 GiB int32 = 8179 GB/s (read+write);
 torch.sum(int64 accum) = 705 GB/s (not bandwidth-bound; ignore).
 
+### Run 3: light consumer (`touch`) vs `sum` on 50 / 25 SMs, 32 KB stages, GB/s (sum = repeat of run 2)
+
+| grid | consumer | 4 | 6 | 7 (best A) | **8** | **9** | **10** | best B / best A |
+|---|---|---|---|---|---|---|---|---|
+| 50 | touch | 5213 | 6539 | 6929 | **8078** | **8467** | **8737** | **1.26x** |
+| 50 | sum | 4368 | 5335 | 5195 | **6084** | **5910** | **5879** | 1.14x (vs 6 st.) |
+| 25 | touch | 2739 | 3670 | 3569 | **4123** | **4413** | **4542** | **1.24x** (vs 6 st.) |
+| 25 | sum | 2243 | 2725 | 2604 | **3053** | **2982** | **2998** | 1.12x (vs 6 st.) |
+
+All correct; spread across repeats < 1.6%; `sum` rows reproduce run 2 within 0.5%.
+With the light consumer, per-SM throughput keeps rising up to the 10-stage (321 KB) ring:
+25 SMs x 10 stages = 182 GB/s per SM, which gives 320 KB / 182 GB/s, about 1.8 us of effective load
+latency. This is the textbook latency-bound case where the oversized ring pays off. With the `sum`
+consumer, the per-SM ceiling (~120 GB/s) is the 4-warp consumer itself (64 LDS + adds per thread per
+32 KB), so extra stages stop helping after 8.
+
 **Conclusion (B1).** The README claim "more stages keep more requests in flight" holds only when one SM
 must sustain a large share of HBM bandwidth:
 
@@ -55,8 +86,9 @@ must sustain a large share of HBM bandwidth:
 - Fewer streaming SMs (e.g. a kernel where only 50 or 25 SMs stream weights while others compute):
   32 KB x 8 stages (257 KB) beats the best <=227 KB ring (6-7 stages): 50 SMs 6096 vs 5334 GB/s
   (**+14%**); 25 SMs 3050 vs 2736 GB/s (**+11%**); 100 SMs 9678 vs 9842 (no gain, chip already
-  saturated). Going past 8 stages (9, 10) adds nothing: the per-SM rate plateaus at ~120 GB/s,
-  which then looks like a per-SM limit (single-thread TMA issue or the 4-warp consumer), not bytes in flight.
+  saturated). With the `sum` consumer, going past 8 stages adds nothing, because the consumer caps
+  each SM at ~120 GB/s. With a light consumer (run 3), 10 stages beat the best <=227 KB ring by
+  **+24-26%** (50 SMs: 6929 -> 8737 GB/s; 25 SMs: 3670 -> 4542), and the gain is still growing at 10.
 - The mode by itself is free: with the same <=227 KB ring, `allow_oversized` changes GB/s by < 1%
   (Run 1, A vs A+mode columns), so no measurable L1-loss penalty in this streaming kernel.
 - Odd effect: power-of-two stage counts (8, 16) are consistently faster than 9-14 at 16 KB stages on
@@ -98,6 +130,8 @@ Correctness: CTA 0 accumulator bit-exact vs reference in every row.
 | 256 | 6 | 338.0 | 338.1 | 1.000x | 2481.5 | 2481.3 |
 
 Spread (us_min..us_max over 5 repeats) is < 0.6% in every row, much smaller than the 10-15% effects.
+Run 2 (`--ns 64 128 256 --stages 1 2 3 4`) reproduces every ns/k-tile within 0.5%. For example, at N=256 with 2 stages,
+A = 565.5 and B = 492.7 ns (1.148x); at N=256 with 3 stages, 403.2 vs 363.2 (1.110x).
 
 **Conclusion (B3).** The README claim holds, in exactly the regime it predicts: the early-release
 commit shortens the A-slot cycle by the time between "A read" and "MMA done".
@@ -234,3 +268,64 @@ ti16 operands are S1Z4M11 with K=16 per MMA, S32 accumulate; result compared bit
   the only exact >8-bit integer tensor-core path. For reference, on an SM100 part with i8 at 2x the
   f16 MAC rate, a 4-slice 12x12 emulation would need 2x the ti16 MMA time (+ recombination), a 2-slice
   12x8 emulation about the same time as ti16; this is arithmetic, not measured here.
+
+## B4: `decompress::lut::b` vs FP8 weights pre-expanded (`b2_lut_b.py`)
+
+**What.** Decode-style weight-streaming GEMM, y[128, 51200] = act[128, 20480] @ W[51200, 20480]^T,
+one CTA per SM (200), 256 output channels per CTA, a STAGES-deep TMA ring (64B swizzle); each k-tile
+(K=128) brings the activation tile (16 KB, L2-resident, shared by all CTAs) plus the CTA's weight tile.
+One thread issues MMAs, `tcgen05.commit` frees the slot. Weights come from HBM (1000 MB FP8 or 500 MB packed).
+- A1 (SM100 way): W as E4M3 (codebook values pre-expanded), 32 KB per k-tile, 4 x `kind::f8f6f4` K=32 MMAs
+  (descriptor start +32 B inside the 64 B swizzle row).
+- A2: same FP8 data with the SM107 dense K=64 f8f6f4 shape (idesc bit 29), 2 MMAs per k-tile. Added
+  because LUT-B MMAs are K=64, so A2 isolates the decompression from the K=64 instruction shape.
+- B (SM107): W as packed 3-bit indices (48 B + 16 B pad per 128 K, the layout of
+  kernels/g2_lut_b_spcompress.py), 16 KB per k-tile, 2 x `kind::f8f6f4.decompress::lut::b` (bit 53 picks
+  the 24-byte segment), codebook (8 E4M3 per 8 output channels) in TMEM.
+Same math; outputs compared bit-exactly against a float64 reference (all CTAs).
+
+| run | stages | variant | smem KB | weight MB | us (min..max) | weight GB/s | FP8-equiv GB/s | TFLOP/s | correct |
+|---|---|---|---|---|---|---|---|---|---|
+| 2 | 2 | A1_fp8_k32_sm100 | - | 1000 | 211.149 (211.056..216.752) | 4966.0 | 4966.0 | 1271.3 | True |
+| 2 | 2 | A2_fp8_k64_sm107 | - | 1000 | 203.03 (202.243..205.392) | 5164.6 | 5164.6 | 1322.1 | True |
+| 2 | 2 | B_lut3bit_k64 | - | 500 | 178.483 (177.891..180.986) | 2937.5 | 5874.9 | 1504.0 | True |
+| 2 | 3 | A1_fp8_k32_sm100 | - | 1000 | 180.656 (180.397..182.24) | 5804.3 | 5804.3 | 1485.9 | True |
+| 2 | 3 | A2_fp8_k64_sm107 | - | 1000 | 178.861 (178.029..181.936) | 5862.5 | 5862.5 | 1500.8 | True |
+| 2 | 3 | B_lut3bit_k64 | - | 500 | 133.472 (132.726..135.04) | 3928.1 | 7856.1 | 2011.2 | True |
+| 2 | 4 | A1_fp8_k32_sm100 | - | 1000 | 170.682 (169.446..172.611) | 6143.4 | 6143.4 | 1572.7 | True |
+| 2 | 4 | A2_fp8_k64_sm107 | - | 1000 | 164.771 (164.39..166.87) | 6363.8 | 6363.8 | 1629.1 | True |
+| 2 | 4 | B_lut3bit_k64 | - | 500 | 126.224 (125.888..129.437) | 4153.6 | 8307.3 | 2126.7 | True |
+| 3 | 4 | A1_fp8_k32_sm100 | 196 | 1000 | 170.874 (170.294..171.373) | 6136.5 | 6136.5 | 1571.0 | True |
+| 3 | 4 | A2_fp8_k64_sm107 | 196 | 1000 | 165.258 (164.394..167.648) | 6345.1 | 6345.1 | 1624.3 | True |
+| 3 | 4 | B_lut3bit_k64 | 132 | 500 | 126.314 (126.096..128.406) | 4150.7 | 8301.3 | 2125.1 | True |
+| 3 | 5 | A1_fp8_k32_sm100 | 244 | 1000 | 167.325 (166.835..170.17) | 6266.7 | 6266.7 | 1604.3 | True |
+| 3 | 5 | A2_fp8_k64_sm107 | 244 | 1000 | 168.106 (167.389..197.597) | 6237.6 | 6237.6 | 1596.8 | True |
+| 3 | 5 | B_lut3bit_k64 | 164 | 500 | 116.714 (116.07..118.688) | 4492.1 | 8984.1 | 2299.9 | True |
+| 3 | 6 | A1_fp8_k32_sm100 | 292 | 1000 | 167.274 (167.094..170.602) | 6268.6 | 6268.6 | 1604.8 | False |
+| 3 | 6 | A2_fp8_k64_sm107 | 292 | 1000 | 166.979 (165.936..171.334) | 6279.7 | 6279.7 | 1607.6 | False |
+| 3 | 6 | B_lut3bit_k64 | 196 | 500 | 115.574 (114.877..117.587) | 4536.4 | 9072.8 | 2322.6 | True |
+| 3 | 8 | A1_fp8_k32_sm100 | - | - | RuntimeError: } | | | | |
+| 3 | 8 | A2_fp8_k64_sm107 | - | - | RuntimeError: } | | | | |
+| 3 | 8 | B_lut3bit_k64 | 260 | 500 | 112.352 (111.731..113.683) | 4666.5 | 9333.0 | 2389.2 | False |
+
+Rows with smem >= 256 KB (FP8 6 stages = 292 KB, LUT 8 stages = 260 KB) are **wrong**. That is expected: the
+operands above 256 KB need the SM107 15-bit descriptor start field, and `encode_matrix_descriptor` writes
+only 14 bits (STATUS S4/S5). Their times are shown only as a rough indication. FP8 with 8 stages (388 KB)
+exceeds 327 KB and the launch is rejected. "weight GB/s" = HBM weight bytes / time; "FP8-equiv" = 1000 MB / time.
+
+**Conclusion (B4).** The claim holds. LUT-B is the fastest variant at every stage count:
+- Same ring depth (4 stages): 170.7 us (A1) / 164.8 us (A2) -> 126.2 us (B): **1.35x vs SM100 FP8, 1.31x vs
+  FP8 K=64**. The K=64 shape alone (A2 vs A1) is worth only 1-4%; the rest comes from the bytes.
+- Same smem budget (~196 KB: FP8 4 stages vs LUT 6 stages): 170.9 -> 115.6 us, **1.48x**. Deepening the
+  FP8 ring further does not help: 5 stages = 167.3 us, already flat.
+- The gain is ~1.5x, not 2x (500 vs 1000 MB) and not the README's "8/3x". The reasons:
+  (1) The stored layout pads 48 B of indices to a 64 B row, so the bytes shrink 2x, not 8/3x.
+  (2) Each k-tile also streams the 16 KB activation tile, from L2. Total TMA ingest per k-tile
+  drops from 48 KB to 32 KB, which is 1.5x. Both variants sit at the same aggregate ingest ceiling of
+  ~9.1-9.4 TB/s, which matches the ~9.7 TB/s seen in B1/B3. With ~1.5x fewer bytes, ~1.5x is what
+  remains. A kernel that keeps the activations resident (small M, the whole activation fits in smem)
+  would approach the full 2x.
+- Also no dequantization pass: B issues the same number of MMAs as A2 and nothing else.
+
+Caveats: weight pattern is a 256 x 8-k-tile block tiled over HBM (contents repeat, addresses are distinct,
+so this does not change DRAM traffic). M=128 only (M=64 would halve activation bytes).
