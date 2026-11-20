@@ -278,7 +278,7 @@ At 32 ns (~50 cycles) granularity, IKET can bound single-instruction latencies b
 the long-loop throughput rows.
 
 Raw data: `isa_mma_raw_iket.txt` (CLOCK64 lines from the tracker and capture passes, one `iket` line per launch).
-The traces are under `/root-vol/rubin-harness/iket_out/mma/`.
+The IKET traces were kept on the benchmark host (not committed).
 
 ## Not measured
 

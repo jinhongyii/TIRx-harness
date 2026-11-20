@@ -112,7 +112,9 @@ __device__ __noinline__ void {name}(unsigned long long base, int iters, long lon
   unsigned long long v = 0, t0 = mv_clk();
   if (threadIdx.x == 0) {{
     for (int i = 0; i < iters; ++i) {{
-      unsigned long long a = base + (unsigned long long)i * 4096ull + v;   // v == 0: serializes the trials
+      unsigned long long a;   // a = line i + v (v == 0); asm volatile so the add (which stalls until v
+      // arrives, in-order issue) stays before the clock read that starts the spin
+      asm volatile("add.u64 %0, %1, %2;" : "=l"(a) : "l"(base + (unsigned long long)i * 4096ull), "l"(v) : "memory");
       unsigned long long tp = mv_clk();
       {PF[p]}
       while (mv_clk() < tp + {d}) {{}}
@@ -327,7 +329,7 @@ def run_all(use_iket: bool, families):
         launch = 0
         for src in ("L2", "HBM"):
             for p in PF:
-                for d in (0, 1200):
+                for d in (0, 400, 1200):
                     for iters in (0, 256):
                         case = f"pf.{src}.{p}.d{d}"
                         off = (launch % 48) * ((1 << 20) // 8)

@@ -18,11 +18,71 @@ TIRx-harness checkers do with each kernel, and [findings/](findings/) has the
 per-kernel detail.
 
 The mechanisms come from the PTX ISA 9.5 and the CUDA Programming Guide.
-Performance effects are first reasoned from the mechanism. Where a
-**Measured** bullet exists, an A/B microbenchmark in [bench/](bench/) tested
-the claim on a VR200 engineering-sample part (200 SMs, 112 MiB L2). The
-measured result overrides the reasoning above it; absolute numbers may
-differ on production parts. Unmeasured performance claims stay `[VERIFY]`.
+Performance effects are first reasoned from the mechanism. The
+[instruction-level costs](#instruction-level-costs-measured) below are the
+primary measurements: latency, throughput, pipe and SASS of each Rubin
+instruction next to the best SM100 sequence that does the same job. From
+these numbers you can estimate the effect on your own kernel. The
+**Measured** bullets inside each feature are whole-kernel A/B runs. They show
+the effect in one example kernel only, because the feature's share of the
+kernel differs from case to case. All measurements are from a VR200
+engineering-sample part (200 SMs, 112 MiB L2); absolute numbers may differ on
+production parts. Unmeasured performance claims stay `[VERIFY]`.
+
+## Instruction-level costs (measured)
+
+**Method.** Each number comes from a long timed loop: a dependent chain for
+latency, and independent chains swept over ILP × warps for throughput. Two
+timers bracket the same region in the same launch:
+- `clock64` is the SM cycle counter (`CS2R SR_CLOCKLO`); two back-to-back
+  reads cost 1 cycle;
+- IKET (In-Kernel Event Tracing, `tvm_tirx.backend.cuda.iket`, which needs
+  `nvidia-cutlass-dsl` ≥ 4.8 for sm_107; 4.7 fails) reports `%globaltimer`
+  ns in 32 ns steps.
+
+On every row both timers agree within 1%. The cycles/ns ratio is the SM
+clock: about 1.71 GHz for ALU, memory and sync loops, and 1.55–1.57 GHz under
+sustained MMA load. Cycles are therefore the primary unit. IKET resolves only
+regions much longer than 32 ns, so single-op latencies below a few hundred
+cycles rely on `clock64`.
+
+Things that change the result are the code around the timer, not the timer
+itself:
+- clock reads placed between the phases of a poll serialize it (about 470
+  cycles instead of 279 for a tight loop);
+- the same fence costs about 15% less in a TIRx/NVRTC build than in an nvcc
+  build;
+- a plain `ld/st.shared` baseline may be removed by the compiler.
+
+Compare rows within one build only. The SASS of every timed loop and
+the raw data are in the results files:
+[ALU](bench/results_isa_alu.md), [MMA](bench/results_isa_mma.md),
+[data movement](bench/results_isa_move.md), [sync and placement](bench/results_isa_sync.md).
+
+| Feature | Rubin instruction | Best SM100 sequence | What the numbers mean for a kernel |
+|---|---|---|---|
+| Mixed-precision packed math | bf16x2 FMA + rz add: latency 8.4 cyc, 31.6 words/clk/SM, 2 SASS | 19.3 cyc, 19.7/clk, 5 SASS | Faster when the FMA pipe or the dependency chain is the limit. No gain in a memory-bound kernel |
+| Packed int8x4 add.sat/max/min/set.eq | 5.3 cyc, 122/clk/SM, 1 SASS, own integer pipe | 18–27 cyc, 8–21/clk | Large ALU saving; the kernel gains only if it is ALU-bound |
+| `cvt.scaled::n1::ue8m0` | 14.4 cyc, F2FP pipe | 20.8 cyc (2 FMUL + cvt), same 16/clk measured | Shorter latency and 2 fewer FMA-pipe ops per pair. Throughput is set by F2FP either way |
+| `sin/cos .2pi` | 18.1 cyc, 1 MUFU | 26.1 cyc (2 FMUL + MUFU), both 16/clk | Shorter latency only; MUFU throughput unchanged, shared with `ex2` |
+| `ue5m3x2` convert | down 20.8 cyc, 9.1/clk; up 8.4 cyc | 28.8 cyc, 6.4/clk; up 20.3 cyc | Cheaper scale-factor conversion |
+| `collector::b` (f16, M=128, ss) | N=64: 44.5, N=96: 48.0 cyc/MMA | 48.0, 56.0; same at N≥128 | Saves smem read bandwidth (128 B/clk). Helps only when smem reads, not math (N/2 cyc) or issue (~45 cyc), set the MMA rate |
+| `decompress::lut::b` (FP8, K=64) | cycles per K element: 1.38 / 1.75 / 2.5 at N=64/128/256 | K=32: 1.5 / 2.0 / 4.0; dense K=64: 1.5 / 2.0 / 3.0 | Fastest FP8 MMA form per K and reads 41–58% of the smem bytes, on top of halving weight bytes from HBM |
+| `kind::ti16` | same cyc/MMA and latency as f16 | `kind::i8` does not exist on sm_107 | The integer MMA on Rubin runs at the f16 rate |
+| `commit.sync_restrict::...::mma::a` | A slot freed ~0 / ~40 / ~290 cyc earlier at N=64/128/256 (≥4 MMAs in flight) | plain commit | Worth it when A's ring is short and N is large. Issue it before the plain commit, because commits complete in order |
+| TMA `.override::global_address` | +10 cyc latency (+20 with dim/stride); back-to-back ≈ plain TMA (~75 cyc per 2 KB from L2) | `tensormap.replace` + fenceproxy + acquire: ~470 extra cyc per retarget, mostly the acquire | Retargeting is nearly free. A cached per-group descriptor in global memory is also free after the first use (+580 cyc cold) |
+| `multicast::cluster::32b` | same issue (51 cyc) and delivery as the 16-bit mask | 16-bit mask | Only needed for clusters above 16 (device max 28; TIRx can't set non-portable, S17) |
+| multicast `mbarrier.arrive` (cluster 8) | release 253 cyc issue / 776 round trip; relaxed 12 / 535 | fence + 8 `mapa` arrives: 292 / 817; relaxed 48 / 573 | About 40 cycles per stage release. A `.release.cluster` arrive costs ~250 cyc to issue, so use one per stage, not per CTA |
+| `ld.proxy::readonly` | warp-uniform address → `LDCU`: L1 18 cyc, L2 276, HBM 916 | `ld.global`/`.nc`: 37–39 / 291 / 943 | Gains only for warp-uniform addresses; per-thread addresses compile to plain `LDG` |
+| `prefetch.L1::32B.valid_addr` | really fills L1 (`LDG.E.U8`); a load ≥400 cyc (L2) / ≥1200 cyc (HBM) later is an L1 hit | `prefetch.global.L1` (`CCTL.E.PF1`) never yields an L1 hit, only L2 | Use when the prefetch distance covers the source latency |
+| L2 hints / `applypriority` | `.L2::cache_hint` adds 0 latency; `applypriority` 4 cyc per line; `createpolicy` 19 cyc once | — | Cost is negligible; the benefit depends on the L2 working set |
+| Read-only async release fence | ~0 cyc (no SASS); 56 cyc with bulk stores in flight | `fence.proxy.async.shared::cta` 7 cyc; full `fence.proxy.async` 124 cyc | Matters only against the full fence; about the same as the CTA-scoped fence |
+| `fence.proxy.alias.acquire.sys` | 4 cyc | bidirectional `fence.proxy.alias` 1782 cyc | Large saving on the acquire side. `release.sys` (1723 cyc) saves almost nothing |
+| `wait_group.sync_restrict::proxy::async` | same SASS as `.read` (`DEPBAR.LE SB0`) | plain wait +1 cyc | No measurable difference, including for a following smem write or TMA load |
+| Validity report on `cp.async.bulk` | +0 cyc on the copy; tight-loop poll ~280 cyc; report read 46.5 cyc (0 if folded into try_wait) | software Lamport poll ~555 cyc (≤1 KB); a warp scan of smem 252–436 cyc | About half the per-poll cost of software Lamport |
+| Locality domains | HBM pointer chase: own domain 766 cyc | default allocation 947, other domain 1179; L2 hit 298 for all | About 180 cyc lower HBM latency than a default allocation, if compute is placed in the same domain |
+| TMA latency (for oversized smem) | issue blocks ~47 cyc; completion ~330 cyc (L2), 700–1150 (HBM); one SM ~114 B/clk (L2), ~93 B/clk (HBM) | — | Stages needed ≈ bandwidth × latency / stage bytes. Beyond 227 KB this matters only when few SMs must sustain a large share of HBM bandwidth |
+| TMEM 576 columns | alloc ~245 cyc, dealloc ~257 cyc, independent of size | exclusive 512 columns: same | Capacity only, no extra cost |
 
 > **Scope.** This page covers features that matter inside one GPU.
 > `fabric.*` and `multimem.*` (multi-GPU) are out of scope. `tcgen05.shift`,

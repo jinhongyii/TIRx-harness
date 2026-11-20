@@ -1,6 +1,7 @@
 # Instruction-level costs: data movement on VR200 (SM107), agent "move"
 
-All numbers are SM cycles from `%clock64` (SM clock max 1728 MHz), measured by one thread (lane 0 of
+All numbers are SM cycles from `%clock64` (SM clock max 1728 MHz); the key rows are repeated with IKET
+(in-kernel event tracing, %globaltimer ns) next to clock64 in the last section, measured by one thread (lane 0 of
 a warp) on GPU index 2 of job 3292220. Each benchmark is a standalone CUDA C++ program with
 `asm volatile` PTX in the timed region (`bench/isa_move_util.py` compiles it with nvcc 13.5,
 `-gencode arch=compute_107a,code=sm_107a`, prints JSON lines and the SASS of the timed kernels).
@@ -253,7 +254,7 @@ methods run in the same launch. N = 0 is the calibration of each method (empty r
   everywhere, which matches the 1728 MHz max clock. IKET cycles below are ns x 1.728.
 - Calibration: the empty IKET range is 992-1216 ns (CTA 0 of an 8-CTA cluster launch, including the
   function call and cluster barriers in the function prologue). The empty clock64 region is 6 cycles.
-- Trace files are in /root-vol/rubin-harness/iket_out/move/{tma_arr,main}/ on dlcluster.
+- IKET trace files were kept on the benchmark host (not committed).
 
 ### Cluster-8 arrive round, per trial (256 trials)
 
@@ -272,3 +273,75 @@ trial on CTA 0:
 The two methods agree to within 0.5% (well inside IKET's 32 ns = 55 cycle step over a ~110-170 us
 region). They also agree with the round-trip deltas of section 2 (-41 and -38 cycles).
 
+### Pointer chase per hop (4096 hops, single warp, all lanes on the same chain)
+
+L1: 64-node chain, one warm lap inside the function. L2: 16 MB chain, brought into L2 by a torch `sum`
+over the buffer before each launch. HBM: 4608 nodes at a 2304 B stride, 1 GB `fill_` before each launch.
+
+| load | row | clock64 (cyc/hop) | IKET (ns/hop) | IKET (cyc @1.728) | implied GHz |
+|---|---|---|---|---|---|
+| `ld.global` | L1 | 39.07 | 22.64 | 39.1 | 1.726 |
+| `ld.global.nc` | L1 | 39.07 | 22.64 | 39.1 | 1.726 |
+| `ld.global.proxy::readonly`, per-thread addr | L1 | 39.07 | 22.65 | 39.1 | 1.725 |
+| **`ld.global.proxy::readonly`, uniform addr** | L1 | **18.07** | **10.45** | **18.1** | 1.728 |
+| `ld.global` | L2 | 291.3 | 169.1 | 292.2 | 1.723 |
+| `ld.global.nc` | L2 | 290.8 | 168.9 | 291.8 | 1.722 |
+| readonly per-thread | L2 | 291.1 | 168.9 | 291.9 | 1.723 |
+| **readonly uniform** | L2 | **276.2** | **160.4** | **277.1** | 1.722 |
+| `ld.global` | HBM | 943.0 | 547.3 | 945.8 | 1.723 |
+| `ld.global.nc` | HBM | 943.0 | 547.4 | 945.9 | 1.723 |
+| readonly per-thread | HBM | 942.4 | 547.0 | 945.3 | 1.723 |
+| **readonly uniform** | HBM | **916.4** | **531.9** | **919.1** | 1.723 |
+
+Calibration (empty region): clock64 1-3 cycles. IKET 288-1376 ns, except the L1 row, which is 10.4-17.8 us
+because its range also covers the 64-hop warm lap. Both methods agree to within 1%. The L1 per-hop
+here is 39.1 cycles vs 37.06 in the raw-CUDA build of section 3; this is a different compile (TIRx/NVRTC,
+`__noinline__` function, all 32 lanes active), and both methods agree on it. The relative results are
+the same in both builds: plain = nc = readonly with a per-thread address, and readonly with a uniform
+address is 21 cycles faster on an L1 hit and 15 / 27 cycles faster on L2 / HBM.
+
+### TMA, 64 rounds of {16 back-to-back 2 KB loads (L2) ; one wait}
+
+The 16 issues are unrolled with compile-time smem destinations. The retarget variant does replace +
+cp_fenceproxy + acquire before each of its 16 loads. Data verified (the last round's 16 tiles match).
+
+| variant | clock64 (cyc/round) | IKET (ns/round) | IKET (cyc @1.728) | implied GHz | per load (clock64 / 16) |
+|---|---|---|---|---|---|
+| plain TMA, by-value descriptor | 1203.1 | 698.0 | 1206.1 | 1.724 | 75.2 |
+| **`.override::global_address`** | 1196.7 | 694.5 | 1200.1 | 1.723 | 74.8 |
+| **`.override::global_address.override::global_dim_stride`** | 1178.3 | 685.0 | 1183.7 | 1.720 | 73.6 |
+| SM100 retarget (replace + cp_fenceproxy + acquire + TMA) | 8733.0 | 5067.0 | 8755.8 | 1.724 | 545.8 |
+
+The empty IKET range here is 2880-2944 ns, because it includes the descriptor copy, barrier init and
+the check copy in the function. In this loop the override forms cost the same as a plain TMA (the
+round is bound by the 32 KB per round, about 75 cycles per 2 KB load from L2). The SM100 retarget costs
+~470 extra cycles per load. Methodology note: the run-iket tracker pass (instrumented replay without
+tracing) gave a much larger clock64 for retarget (949k vs 559k cycles for 64 rounds), so clock64 values
+in this section are taken from the capture pass, the one that produced the trace. In the tracker pass
+the plain/override rows were within 1%.
+
+### Prefetch then load, 256 trials per launch (one thread)
+
+One trial = {a = line i (+ v, the previous load's value, 0; this serializes the trials); prefetch a; spin
+until d cycles after the prefetch; load a}. The table gives per-trial cycles and, in brackets, the exposed
+part (per-trial - d), which is the load latency that was not hidden plus ~15-30 cycles of loop/spin overhead.
+The first version of this kernel let the spin start before the previous load returned (the clock read
+did not depend on v), which gave meaningless d > 0 rows. It was fixed by forming `a` with an asm volatile
+add of v before the clock read. Only the fixed run is reported.
+
+| per trial, clock64 cyc (exposed) / IKET cyc @1.728 | d = 0 | d = 400 | d = 1200 |
+|---|---|---|---|
+| L2-resident line, no prefetch | 327.6 (328) / 329.4 | 732.0 (332) / 735.7 | 1515.2 (315) / 1520.9 |
+| L2, `prefetch.global.L1` | 330.8 (331) / 332.4 | 735.4 (335) / 738.7 | 1517.5 (317) / 1523.7 |
+| L2, `prefetch.global.L2` | 330.5 (331) / 332.4 | 735.3 (335) / 738.3 | 1518.4 (318) / 1523.9 |
+| **L2, `prefetch.global.L1::32B.valid_addr`** | 299.9 (300) / 301.8 | **486.0 (86)** / 487.3 | **1269.0 (69)** / 1271.8 |
+| HBM line, no prefetch | 966.6 (967) / 973.1 | 1361.4 (961) / 1369.2 | 2151.1 (951) / 2160.9 |
+| HBM, `prefetch.global.L1` | 955.8 (956) / 961.4 | 1021.6 (622) / 1029.0 | 1696.1 (496) / 1703.8 |
+| HBM, `prefetch.global.L2` | 923.0 (923) / 927.5 | 1021.3 (621) / 1028.4 | 1695.6 (496) / 1702.3 |
+| **HBM, `prefetch.global.L1::32B.valid_addr`** | 954.5 (955) / 962.1 | 953.2 (553) / 957.7 | **1312.9 (113)** / 1317.2 |
+
+Implied GHz is 1.714-1.724 for every row, and the empty region is 39 cycles in clock64 and 96-160 ns in IKET.
+This confirms section 3 with both timers. `prefetch.global.L1` behaves exactly like `prefetch.global.L2`:
+it never makes the later load an L1 hit, and from HBM it only saves the DRAM part (exposed ~496 =
+an L2 hit). `.L1::32B.valid_addr` hides the load fully (exposed 69-113 = L1 hit + overhead) once
+d >= ~400 cycles (L2 source) or ~1200 cycles (HBM source).

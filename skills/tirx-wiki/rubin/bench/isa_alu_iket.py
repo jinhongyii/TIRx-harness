@@ -42,6 +42,8 @@ OPS = {
     "S_vaddss4": ("uint32", 's = __vaddss4(s, c0);'),
     "R_max_s8x4": ("uint32", 'asm volatile("max.s8x4 %0, %0, %1;" : "+r"(s) : "r"(c2));'),
     "S_vmaxs4": ("uint32", 's = __vmaxs4(s, c2);'),
+    "R_sin2pi": ("uint32", 'asm volatile("sin.approx.2pi.ftz.f32 %0, %0;" : "+r"(s));'),
+    "S_mul_sin": ("uint32", 'asm volatile("{.reg .f32 a; mul.rn.f32 a, %0, 0f40C90FDB; sin.approx.ftz.f32 %0, a;}" : "+r"(s));'),
 }
 # constants: mixed g,b,r = (0.5,0.75),(0.25,-0.125),(0.375,0.5); int8 add constant 0x3F81C305 in c0 is not used
 # by mixed (mixed uses c0..c5 as floats) -> int8 variants use their own prm (see PRM_INT8)

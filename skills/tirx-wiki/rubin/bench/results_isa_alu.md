@@ -1,5 +1,25 @@
 # Rubin (SM107) ALU instructions, measured one instruction at a time (agent "alu", VR200 GPU 0)
 
+## Summary (clock64, raw-CUDA harness; latency in SM cycles, throughput in thread-ops per clock per SM)
+
+| job | Rubin instruction | SM100 best | latency Rubin / SM100 (cyc) | throughput Rubin / SM100 (/clk/SM) | SASS per op Rubin / SM100 |
+|---|---|---|---|---|---|
+| bf16x2 fma + rz add to bf16x2 | `fma.rn.f32x2.bf16x2...` + `add.rz.bf16x2.f32x2...` | unpack + FFMA2 + FADD2.RZ + F2FP pack | 8.4 / 19.3 | 31.6 / 19.7 words | 2 / 5 |
+| s8x4 saturating add | `add.sat.s8x4` (VIADD.S8x4) | `__vaddss4` / byte loop | 5.3 / 21.6-26.8 | 122 / 8.0 | 1 / 9-14 |
+| s8x4 relu | `max.s8x4` (VIMNMX.S8x4) | SWAR sign mask | 5.3 / 18.3 | 122 / 21.3 | 1 / 4 |
+| s8x4 min | `min.s8x4` | `__vmins4` | 5.3 / 22.4 | 122 / 15.6 | 1 / 5 |
+| s8x4 compare-eq mask | `set.eq.s8x4` (VISET) | `__vcmpeq4` | 5.3 / 22.4 | 122 / 16.0 | 1 / 5 |
+| scaled f32x2 -> e4m3x2 / e2m1x2 | `cvt...scaled::n1::ue8m0` | 2 FMUL + cvt | 14.4 / 20.8 (incl. 3-instr link) | 16 / 16 (link-bound) | F2FP / 2 FMUL + F2FP |
+| sin / cos of revolutions | `sin/cos.approx.2pi.ftz.f32` | FMUL 2pi + sin.approx (FMUL.RZ + MUFU) | 18.1 / 26.1 | 16 / 16 (MUFU-bound) | 1 / 3 |
+| f32x2 -> ue5m3x2 (rz) | `cvt.rz.satfinite.ue5m3x2.f32` | cvt.rz.f16x2 + shift/merge | 20.8 / 28.8 (incl. 8-instr link) | 9.1 / 6.4 | F2FP / F2FP + 2 SHF + LOP3 |
+| ue5m3x2 -> f16x2 / bf16x2 | `cvt.rn.{f16x2,bf16x2}.ue5m3x2` | integer expand | 8.4 / 20.3 (incl. 1 LOP3) | 32 / 21.3 (f16), 16 (bf16) | 1 / 4-5 |
+
+Pipes: FHFMA2/FHADD2 = FMA pipe; VIADD/VIMNMX/VISET .S8x4 = a full-rate integer pipe separate from LOP3 and
+FMA; scaled cvt and ue5m3 cvt = F2FP pipe; sin/cos.2pi = MUFU (half the EX2 rate). Not measured: `.pzo` for
+ue5m3 (not in PTX 9.5); throughput of the scaled cvt without a dependent link; pairing of the SM100 sequences.
+IKET (ns) and clock64 (cycles) give the same per-op cost on every cross-checked row: their ratio is the SM
+clock, 1.712-1.717 cycles/ns, for all latency rows (section "IKET cross-check").
+
 ## Method (shared by every table below)
 Harness: `isa_alu_util.py`. Each benchmark script (`isa_alu_<item>.py`) generates one CUDA file in which every
 timed op is an `asm volatile` PTX block, builds it with the container's nvcc 13.5
@@ -45,6 +65,7 @@ inputs from the previous result and the SASS column is the proof of what was tim
 * **repeats**: 3 timed launches per configuration (spread = min-max over them), and every script was run
   twice; values below are run 1, with run 2 in the notes when it differs by more than 0.05.
 * **IKET column**: see the IKET section at the end.
+* **data**: all summary/check/IKET JSON lines of both runs are in `isa_alu_results.jsonl` (`file` = run).
 
 Partner baselines measured in the same binary (both runs identical within 0.01):
 
@@ -232,8 +253,66 @@ Pairing: down-rz (alone 9.1) + F2FP e4m3 6.9 (= shared value 7.1: same F2FP pipe
 up-f16 (alone 32.05) + F2FP e4m3 16.0 (= shared 16.0: F2FP pipe), + MUFU 31.8 (separate), + FFMA2 28.6 (separate),
 + LOP3 21.5 (= shared value, but see the half-rate dispatch caveat in the method).
 
-**What this means for a kernel.** ue5m3 is new storage (scale factors with 8x the dynamic range of e4m3's
-exponent and no sign); on SM100 it is emulated through f16 at +3 integer instructions and +8 to +12 cycles
+**What this means for a kernel.** ue5m3 is new storage (unsigned, 5-bit exponent: normal range 2^-14 to
+2^16 x 1.875, against 2^-6 to 448 for e4m3); on SM100 it is emulated through f16 at +3 integer instructions and +8 to +12 cycles
 per pair, and the bf16 up-conversion is only cheap for normal codes. On Rubin each direction is one F2FP-pipe
 instruction, so the conversion competes with the other F2FP work (e4m3/e2m1 quantization) rather than with
 ALU work.
+
+## IKET cross-check (`isa_alu_iket.py`, TIRx)
+**How.** The IKET tracer cannot wrap the raw-CUDA kernels above (it needs a TIRx module compiled with
+`IketProfiler.compile`), so `isa_alu_iket.py` rebuilds a subset of the rows as TIRx kernels: each op is a
+forceinline device function with the same `asm volatile` PTX, called through `T.cuda.func_call` 64 times per
+loop trip, and the timed region is bracketed by **both** `clock64` and an IKET range:
+`cta_sync; t0 = clock64; tok = iket.range_start(name); loop; iket.range_end(tok); cta_sync; t1 = clock64`.
+lat = grid 1 x 1 warp, one chain, 256 trips x 64 = 16384 dependent ops; tp = one CTA per SM, 16 warps, K = 8
+chains, 512 trips x 64 ops per chain (only this one (K, W) point). Run under `run-iket` (cutlass-dsl 4.8.1,
+`bench_run_iket.sh`), `postprocess="json"`; the trace has `launches[].ranges[]` with `startTs`/`endTs` and
+`rangeNameIdx` into `stringTable`. Timestamps are **ns** (globaltimer epoch) in steps of **32 ns** (~55 SM
+cycles). Each kernel is launched 4 times; the first (warm-up, ~50% longer: first-touch of code) is dropped.
+History: with cutlass-dsl 4.7.0 the tracker failed with `RuntimeError: LoadExtraInCtx FAILED =>
+getPreloadingModuleData failed for sm107 (err=2)`; with 4.8.1 it works. One attempt with all 22 kernels
+(9 of them on all 200 SMs x 16 warps) in one process aborted with status -6 and no message; splitting into
+batches of 2-9 kernels (at most 3 grid-wide ones) works.
+
+**Calibration.** Empty region (the empty-body loop is deleted by ptxas, so this is the bare bracket):
+clock64 95 cycles (27 cycles in the same kernel compiled without IKET: the range_start/range_end code adds
+~70 cycles inside the clock64 window), IKET 32 ns = one timestamp step (grid-wide span over 200 CTAs: 480 ns,
+from CTA start skew). Both overheads are < 0.1% of every timed region below, so neither is subtracted.
+
+**Result.** clock64 and IKET agree: cycles / ns = 1.712-1.717 GHz for every latency row, the SM clock
+(nvidia-smi 1716 MHz). For throughput rows the ratio is 1.72-1.75 because the two use different statistics
+(clock64: median CTA window including the closing barrier; IKET: median per-warp range), so they agree within
+2%. Throughput columns are ops/clk/SM (clock64) and ops/ns/SM (IKET).
+
+| mode | variant | clock64 cyc (median, capture pass) | clock64 cyc/op | IKET ns (median) | IKET ns/op | cyc/ns |
+|---|---|---|---|---|---|---|
+| lat | R_add_s8x4 | 95891 | 5.853 | 55872 | 3.4102 | 1.7163 |
+| lat | R_max_s8x4 | 95805 | 5.847 | 55936 | 3.4141 | 1.7128 |
+| lat | R_mixed | 192117 | 11.726 | 112000 | 6.8359 | 1.7153 |
+| lat | R_sin2pi | 295191 | 18.017 | 172416 | 10.5234 | 1.7121 |
+| lat | S_mul_sin | 426358 | 26.023 | 249056 | 15.2012 | 1.7119 |
+| lat | S_unpack_f2 | 493377 | 30.113 | 287968 | 17.5762 | 1.7133 |
+| lat | S_vaddss4 | 399712 | 24.396 | 233376 | 14.2441 | 1.7127 |
+| lat | S_vmaxs4 | 365660 | 22.318 | 213312 | 13.0195 | 1.7142 |
+| lat | ffma2 | 91927 | 5.611 | 53600 | 3.2715 | 1.7151 |
+| lat | lop3 | 91948 | 5.612 | 53568 | 3.2695 | 1.7165 |
+| tp | R_add_s8x4 | 206207 | 81.361 | 120192 | 139.5868 | 1.7156 |
+| tp | R_max_s8x4 | 206427 | 81.274 | 120256 | 139.5125 | 1.7166 |
+| tp | R_mixed | 621663 | 26.988 | 354560 | 47.3184 | 1.7533 |
+| tp | R_sin2pi | 1048977 | 15.994 | 608480 | 27.5723 | 1.7239 |
+| tp | S_mul_sin | 1207387 | 13.895 | 698656 | 24.0136 | 1.7282 |
+| tp | S_unpack_f2 | 1085884 | 15.450 | 631440 | 26.5698 | 1.7197 |
+| tp | S_vaddss4 | 2120418 | 7.912 | 1228160 | 13.6604 | 1.7265 |
+| tp | S_vmaxs4 | 1356366 | 12.369 | 783200 | 21.4214 | 1.7318 |
+| tp | ffma2 | 317290 | 52.877 | 182320 | 92.0207 | 1.7403 |
+| tp | lop3 | 308454 | 54.391 | 177696 | 94.4153 | 1.7359 |
+
+**The TIRx kernels are slower than the raw-CUDA harness for some ops, and that is a property of the kernel,
+not of the timer:** LOP3/FFMA2 chains 5.61 vs 4.31 cycles, R_mixed 11.7 vs 8.4, S_unpack_f2 30.1 vs 19.3,
+VIADD.S8x4 5.85 vs 5.32 latency and 81 vs 122 /clk/SM throughput, while MUFU (sin 18.0 vs 18.1) and the
+SM100 intrinsics (vaddss4 24.4 vs 26.8) match or are faster. Both timers see the same numbers inside each
+kernel, so the difference comes from the code TIRx/NVRTC generates around the `func_call` (not inspected in
+the time available; the raw harness's SASS is shown per row above and has exactly the intended instructions).
+The deltas Rubin vs SM100 keep their sign and rough size in the TIRx kernels too (R_mixed -18 cyc,
+add.s8x4 -18.5 cyc, relu -16.5 cyc, sin2pi -8.0 cyc).
