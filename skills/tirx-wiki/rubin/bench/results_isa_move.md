@@ -68,7 +68,7 @@ Disagreements between the two builds, not resolved (report both):
   stores), not a fixed number. Range: 430-750 cycles.
 
 Timer: clock64 only (`CS2R R, SR_CLOCKLO`, 64-bit; two back-to-back reads = 1 cycle, measured in every
-kernel above). IKET was not usable on SM107, see the end of this file.
+kernel above). IKET numbers for the key rows are in the IKET section at the end of this file.
 
 What this means for a kernel: switching a TMA to a new base address (and shape) with `.override::*` costs
 ~3 issue cycles and ~10-20 cycles of latency over a plain TMA, i.e. it is free compared with the SM100
@@ -182,6 +182,9 @@ The latency column therefore includes one dependent shared load: an L1-hit load 
 | **`prefetch.global.L1::32B.valid_addr`**, line in HBM | `LDG.E.U8 RZ` | 5 | 4.5 | 943 | 826 | 749 | 530 | 351 | 155 | **47** | 47 |
 
 (b2b = 32 prefetches to 32 lines back to back: 161 cyc vs 18 cyc for the same loop without prefetch.)
+SASS check of the timed region in every k_pf variant: the prefetch opcode, the `LDG.E` of the line and the
+dependent `LDS.64` (asm volatile, not dropped) are all present; ptxas narrowed the u64 load to a 32-bit `LDG.E`
+because only the low bits are used, which does not change the line fetch. Timer: clock64 only.
 
 What this means for a kernel: `.proxy::readonly` only changes the code when the compiler can prove the
 address warp-uniform; then it becomes a uniform-register load (`LDCU`) with half the L1-hit latency
@@ -232,15 +235,40 @@ The allocation class adds no measurable cost to the replace itself; a TMA throug
 descriptor took ~160 cycles longer to complete in this setup (one size, one run pair), which is worth
 re-checking before relying on it.
 
-## IKET (in-kernel event tracing): not usable on SM107
+## IKET (in-kernel event tracing) next to clock64 (bench/isa_move_iket.py)
 
-`bench/isa_move_iket.py` puts the L1 chase (TIRx kernel, inline-asm chase via `T.cuda.func_call`) inside
-`T.cuda.iket.range_start/range_end`, compiles with `IketProfiler().compile` (compiles fine) and runs under
-`iket.run(..., postprocess="json")`. On the VR200 node the tracker pass fails before the first kernel:
+The earlier failure on SM107 (`LoadExtraInCtx FAILED => getPreloadingModuleData failed for sm107 (err=2)`)
+came from the old cutlass-dsl 4.7.0 IKET runtime in the venv. It works with cutlass-dsl 4.8.1 (side install,
+run through `bench_run_iket.sh`).
 
-    RuntimeError: LoadExtraInCtx FAILED => getPreloadingModuleData failed for sm107 (err=2)
-    [run-iket] Launch GPU workload exits abnormally with return code: 1 => Tool: tracker, Job: tracker
+How: each case is a TIRx kernel whose timed region is one `T.cuda.func_call` to an inline-asm device
+function running a long loop. clock64 is read inside the function around the loop (lane 0). The IKET
+range (`T.cuda.iket.range_start/range_end`, whole warp) wraps the call, outside the function. Both
+methods run in the same launch. N = 0 is the calibration of each method (empty region). Per-op =
+(median(N) - median(0)) / N. There are 3 launches per point, and the IKET range used is CTA 0 / warp 0.
+- IKET trace (`iket_pid_*.trace.json`): `launches[].ranges[]` with `startTs`/`endTs` in ns
+  (%globaltimer epoch, multiples of 32 ns); the name is `stringTable[rangeNameIdx]` and the CTA is
+  `locationTable[warpLocIdxs[0]]`. IKET event names must be <= 32 bytes (`LowerIket` check).
+- The "implied GHz" column is clock64 cycles / IKET ns over the same region. It came out 1.722-1.724
+  everywhere, which matches the 1728 MHz max clock. IKET cycles below are ns x 1.728.
+- Calibration: the empty IKET range is 992-1216 ns (CTA 0 of an 8-CTA cluster launch, including the
+  function call and cluster barriers in the function prologue). The empty clock64 region is 6 cycles.
+- Trace files are in /root-vol/rubin-harness/iket_out/move/{tma_arr,main}/ on dlcluster.
 
-(raised on the first CUDA allocation in the injected process; the injection library
-`nvidia_cutlass_dsl/dsl_packages/iket/profiler/libsmodel_injection.so` has no preloading module for
-sm107). So every number in this file is clock64 only; no IKET column.
+### Cluster-8 arrive round, per trial (256 trials)
+
+One trial = cluster barrier; CTA 0 arrives on the barriers of all 8 CTAs; every CTA waits for its
+flip; CTA 7 does a release arrive on CTA 0's ack barrier; CTA 0 waits. The table gives the time per
+trial on CTA 0:
+
+| variant | clock64 (cyc/trial) | IKET (ns/trial) | IKET (cyc @1.728) | implied GHz | delta vs SM100 equivalent (clock64 / IKET cyc) |
+|---|---|---|---|---|---|
+| local arrive only (reference: cluster barrier + ack) | 738.5 | 428.3 | 740.0 | 1.724 | - |
+| **`mbarrier.arrive.release...multicast::cluster::32b`** | 1089.4 | 632.0 | 1092.1 | 1.724 | **-42.9 / -44.1** vs fence + 8 mapa |
+| SM100: `fence.acq_rel.cluster` + 8 x (mapa + relaxed remote arrive) | 1132.4 | 657.5 | 1136.2 | 1.722 | |
+| **`mbarrier.arrive.relaxed...multicast::cluster::32b`** | 845.3 | 490.4 | 847.4 | 1.724 | **-37.6 / -38.2** vs 8 mapa |
+| SM100: 8 x (mapa + relaxed remote arrive) | 882.9 | 512.5 | 885.6 | 1.723 | |
+
+The two methods agree to within 0.5% (well inside IKET's 32 ns = 55 cycle step over a ~110-170 us
+region). They also agree with the round-trip deltas of section 2 (-41 and -38 cycles).
+

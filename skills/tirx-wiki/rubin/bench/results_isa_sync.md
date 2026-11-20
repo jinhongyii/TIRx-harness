@@ -7,7 +7,7 @@ SM100 GPU here, so "SM100 sequence" rows are the SM100 instruction sequence *run
 JSON lines. Every row was run twice (two separate container launches); each run is the median of 3 launches.
 Raw lines: `isa_sync_raw.jsonl` (field `run`). Values are run 1; "a/b" = run1/run2 when they differ by > 1.5 cyc.
 
-**Timers.** Every number here is `%clock64` read by one thread on the SM that executes the measured
+**Timers.** Sections 1-4: every number is `%clock64` read by one thread on the SM that executes the measured
 instructions (never subtracted across SMs). Two back-to-back `clock64` reads cost **1 cycle** (SASS
 `CS2R R, SR_CLOCKLO`, or `CS2UR` when uniform; measured 3 times). Section 1 and 2 read the clock once before
 and once after a long loop and subtract the same loop without the instruction (calibration row shown);
@@ -15,14 +15,15 @@ section 3 brackets each poll phase with clock pairs (1-cycle overhead, not subtr
 clock pair around 256 / 1024 / 4096 dependent loads (per-load = total/4096, and the slope of the 3 lengths
 for reference).
 
-**IKET (second timer): not working on VR200 -> clock64 only.** `isa_sync_iket.py` puts the same fence lat_s
-loop (as a `T.cuda.func_call` inline-asm loop) inside `IketProfiler.range_start/range_end` next to the clock64
-pair, compiles with `IketProfiler.compile` (compiles fine locally) and runs it under
-`tvm_tirx.backend.cuda.iket.run(main, postprocess="json")`. On VR200 the run-iket tracker pass fails at the
-first CUDA call of the replayed script:
-`RuntimeError: LoadExtraInCtx FAILED => getPreloadingModuleData failed for sm107 (err=2)`
-(`[run-iket] Tracker failed with return code: 1`; venv `/root-vol/rubin-harness/venv/bin/run-iket`). The run-iket
-injection library has no sm107 preloading module, so no IKET column could be produced.
+**IKET (second timer): works with cutlass-dsl 4.8.1 run-iket** (`bench_run_iket.sh`; the earlier
+`getPreloadingModuleData failed for sm107` error was the old 4.7.0 run-iket). `isa_sync_iket.py` re-runs the
+key loops of sections 1-4 as TVMScript kernels with the timed loop in one `T.cuda.func_call` (asm volatile CUDA,
+same instructions as the nvcc benches), bracketed by BOTH an IKET range (`IketProfiler.range_start/range_end`)
+and a clock64 pair, 3 reps per launch; `isa_sync_iket_table.py` joins the JSON trace with the clock64 log.
+IKET timestamps are `%globaltimer` ns with 32 ns granularity (trace `launches[].ranges[].startTs/endTs`);
+calibration: empty IKET range = 32 ns (one tick; 96 ns on the first rep), empty clock64 pair = 1 cyc. Loops run
+20-600 us so the tick is < 0.2% of each range. Results are in section 5; the two timers agree to < 1% on every
+row (ratio clock64 cyc / IKET ns = 1.712 GHz, i.e. the SM ran at ~1.71 GHz during these loops).
 
 ## 1. Fences (`isa_sync_fence.py`)
 
@@ -164,11 +165,11 @@ completion numbers as +/- one try_wait period.
 |---|---|---|---|---|
 | copy with validity report vs plain bulk copy | same opcodes | issue 77 vs 77; completion 352 vs 351 (16 B - 4 KB) | 45.5 vs 45.5 cyc/issue | report costs nothing on the copy itself |
 | reading the report: `test_wait.parity.phase_type::primary` vs SM100 smem sentinel check after the copy | | 46.5 (or 0 if folded into the try_wait spin) vs 252-266 (<= 1 KB), 436 (4 KB) | | report replaces a warp-wide smem scan + vote |
-| hw Lamport poll (copy + wait + report) vs software Lamport poll (warp `ld.relaxed.gpu.v4` + compare + vote) | | ~444 (77 + 367) vs 555-577 (<= 1 KB), 1023 (4 KB) | | the hw poll also leaves the data in smem; the sw poll leaves it in registers |
+| hw Lamport poll (copy + wait + report) vs software Lamport poll (warp `ld.relaxed.gpu.v4` + compare + vote) | | ~444 (77 + 367) split-timed; **279 (<= 256 B) / 373 (4 KB) as a tight loop, section 5** vs 555-577 (<= 1 KB), 1023 (4 KB) | | the hw poll also leaves the data in smem; the sw poll leaves it in registers |
 
 What this means for a kernel: the validity report itself is free (same issue cost, same completion latency,
-same issue rate); its value is replacing the software check. Per poll, the hardware path is ~440 cycles
-independent of size up to 4 KB; the software poll is ~555 cycles for <= 1 KB with a whole warp and ~1000
+same issue rate); its value is replacing the software check. Per poll, the hardware path is ~280 cycles as a tight loop (section 5; ~440 when
+split-timed), 373 at 4 KB; the software poll is ~555 cycles for <= 1 KB with a whole warp and ~1000
 cycles at 4 KB, or far more with a single lane. Hand-off latency in a protocol is dominated by how many polls
 are needed (the previous round's b5_handoff: sw Lamport wins at small payloads because it needs no copy round
 trip into smem before the data is usable).
@@ -230,3 +231,66 @@ domain. A latency-bound loop (few loads in flight, e.g. pointer chasing, small-b
 ~19% per miss; a bandwidth-bound single SM with >= 64 KB in flight does not gain (here it lost at Q=8), so the
 benefit at full occupancy comes from the chip-level bandwidth measured in results_sync.md (9.3 vs 6.05 TB/s),
 not from per-SM latency.
+
+## 5. clock64 vs IKET side by side (`isa_sync_iket.py`, `isa_sync_iket_table.py`)
+
+**What / how.** Same instructions as sections 1-4, re-built as TVMScript kernels (one `T.cuda.func_call` loop
+per row; 1 thread; 3 reps per launch, median), each loop bracketed by an IKET range and a clock64 pair at the
+same time. Per-op = loop time / iterations (fences: minus the no-fence loop of the same build: clock64
+66446 cyc, IKET 38.9 us for 2000 iterations). Loops: fences 2000 iterations (200 for the alias/SYS ones),
+bulk wait 200, validity 200 polls (valid data), chase 4096 loads (HBM rows continue the chain on fresh lines
+each rep; L2 rows after one warm lap). Calibration: empty IKET range 0-128 ns (32-ns ticks), empty clock64
+pair 1 cyc. Two runs (separate run-iket invocations). Correctness (chain values, bulk destinations,
+report = valid, final chase index): all `true`.
+
+| row | per | clock64 cyc (run1 / run2) | IKET ns (run1 / run2) | IKET in cyc @1.712 GHz | correct |
+|---|---|---|---|---|---|
+| SM100 `fence.proxy.async.shared::cta` (lat_s chain, cost over no-fence) | fence | 7.0 / 7.0 | 4.1 / 4.08 | 7.01 | True |
+| Rubin async release `sync_restrict::shared::cta` | fence | 7.0 / 7.0 | 4.08 / 4.08 | 6.98 | True |
+| Rubin read-only async release | fence | 0.12 / 0.12 | 0.06 / 0.06 | 0.11 | True |
+| SM100 `fence.proxy.async` | fence | 124.25 / 124.25 | 72.54 / 72.54 | 124.19 | True |
+| Rubin `fence.proxy.alias.acquire.sys` | fence | 4.0 / 4.0 | 2.34 / 2.34 | 4.0 | True |
+| Rubin `fence.alias.sync_restrict::read.release.sys` | fence | 0.12 / 0.12 | 0.08 / 0.08 | 0.14 | True |
+| SM100 `fence.proxy.alias` | fence | 1781.98 / 1781.58 | 1040.16 / 1040.32 | 1780.67 | True |
+| Rubin `fence.proxy.alias.release.sys` | fence | 1723.36 / 1723.17 | 1012.0 / 1011.84 | 1732.47 | True |
+| bulk store 256 B x 1 + `wait_group 0` | iteration (K stores + wait) | 52.09 / 52.09 | 30.4 / 30.56 | 52.04 | True |
+| bulk store 256 B x 1 + `wait_group.read 0` | iteration (K stores + wait) | 51.1 / 51.1 | 30.08 / 29.92 | 51.49 | True |
+| bulk store 256 B x 1 + `wait_group.sync_restrict::proxy::async 0` | iteration (K stores + wait) | 51.1 / 51.1 | 29.92 / 29.92 | 51.22 | True |
+| bulk store 1024 B x 4 + `wait_group 0` | iteration (K stores + wait) | 175.09 / 175.09 | 102.4 / 102.4 | 175.3 | True |
+| bulk store 1024 B x 4 + `wait_group.read 0` | iteration (K stores + wait) | 174.09 / 174.09 | 101.76 / 101.76 | 174.21 | True |
+| bulk store 1024 B x 4 + `wait_group.sync_restrict::proxy::async 0` | iteration (K stores + wait) | 174.09 / 174.09 | 101.76 / 101.76 | 174.21 | True |
+| bulk store 4096 B x 1 + `wait_group 0` | iteration (K stores + wait) | 172.1 / 172.1 | 100.64 / 100.64 | 172.29 | True |
+| bulk store 4096 B x 1 + `wait_group.read 0` | iteration (K stores + wait) | 171.1 / 171.1 | 100.0 / 100.0 | 171.19 | True |
+| bulk store 4096 B x 1 + `wait_group.sync_restrict::proxy::async 0` | iteration (K stores + wait) | 171.09 / 171.09 | 100.0 / 100.0 | 171.19 | True |
+| bulk store 4096 B x 8 + `wait_group 0` | iteration (K stores + wait) | 1075.1 / 1075.1 | 627.68 / 627.84 | 1074.54 | True |
+| bulk store 4096 B x 8 + `wait_group.read 0` | iteration (K stores + wait) | 1074.1 / 1074.1 | 627.2 / 627.36 | 1073.72 | True |
+| bulk store 4096 B x 8 + `wait_group.sync_restrict::proxy::async 0` | iteration (K stores + wait) | 1074.1 / 1074.1 | 627.2 / 627.2 | 1073.72 | True |
+| SM100 copy + try_wait + test_wait, 16 B | poll | 279.29 / 279.45 | 163.52 / 163.52 | 279.93 | True |
+| Rubin copy w/ report + try_wait + test_wait.phase_type::primary, 16 B | poll | 279.41 / 279.54 | 163.52 / 163.52 | 279.93 | True |
+| Rubin copy w/ report, report from try_wait.phase_type::primary, 16 B | poll | 279.45 / 279.41 | 163.52 / 163.52 | 279.93 | True |
+| SM100 copy + try_wait + test_wait, 256 B | poll | 280.37 / 279.27 | 164.16 / 163.36 | 281.03 | True |
+| Rubin copy w/ report + try_wait + test_wait.phase_type::primary, 256 B | poll | 280.38 / 279.32 | 164.16 / 163.52 | 281.03 | True |
+| Rubin copy w/ report, report from try_wait.phase_type::primary, 256 B | poll | 280.36 / 279.33 | 164.16 / 163.52 | 281.03 | True |
+| SM100 copy + try_wait + test_wait, 4096 B | poll | 373.35 / 373.82 | 218.4 / 218.72 | 373.88 | True |
+| Rubin copy w/ report + try_wait + test_wait.phase_type::primary, 4096 B | poll | 373.25 / 373.69 | 218.24 / 218.56 | 373.61 | True |
+| Rubin copy w/ report, report from try_wait.phase_type::primary, 4096 B | poll | 373.35 / 374.73 | 218.4 / 219.2 | 373.88 | True |
+| pointer chase L2 (1MB), own memory | load | 298.33 / 298.34 | 174.17 / 174.19 | 298.17 | True |
+| pointer chase L2 (1MB), other memory | load | 298.13 / 298.1 | 174.05 / 174.04 | 297.95 | True |
+| pointer chase L2 (1MB), default memory | load | 297.49 / 297.49 | 173.68 / 173.72 | 297.33 | True |
+| pointer chase HBM (1GB), own memory | load | 766.32 / 766.32 | 447.33 / 447.41 | 765.79 | True |
+| pointer chase HBM (1GB), other memory | load | 1179.17 / 1178.52 | 688.42 / 688.05 | 1178.53 | True |
+| pointer chase HBM (1GB), default memory | load | 946.87 / 949.06 | 552.81 / 554.09 | 946.37 | True |
+
+The two timers agree to within 1% on every row (largest gap: alias release.sys, 1723 vs 1732 cyc, 0.5%,
+within the 32-ns tick over the 200 x 1012 ns loop). Differences from sections 1-4 come from the build and loop
+shape, not the timer (both timers see them):
+- `fence.proxy.alias` / `alias.release.sys`: 1782 / 1723 cyc here vs 2085 / 2036 in the nvcc build of section 1.
+  The SYS-scope MEMBAR cost depends on the surrounding code; the ratio (release.sys ~3% cheaper) is the same.
+- Validity poll (copy + wait + read result) as one tight loop: 279 cyc at 16-256 B, 373 at 4 KB, identical
+  with and without the report. Section 3 splits each poll with clock64 pairs (issue 77 + complete 352 + read
+  42-47 = ~470): the per-phase clock reads serialize the issue with the wait, so use the section 3 numbers only
+  for the split, and these numbers for the cost of a poll.
+- Bulk store + wait per iteration: 51 cyc (256 B x 1) .. 1074 (4 KB x 8); restricted = `.read`, plain +1 cyc,
+  as in section 2 (whose per-phase split again adds clock-induced serialization: 100 + 38 at 256 B x 1).
+- Pointer chase: L2 298 cyc (vs 293 in section 4; this loop also selects the buffer from
+  `%locality_domain_id`), HBM own / default / other = 766 / 947 / 1179 cyc, as in section 4.

@@ -293,6 +293,17 @@ def summarize(recs: list[dict], variants: dict) -> dict:
                 u32 = by[f"lat:{name}:U32:it32"]
                 res[name]["lat_U8_minus_U32_cyc_per_op_at_N1024"] = round(
                     (statistics.median(u8["cyc_runs"]) - statistics.median(u32["cyc_runs"])) / (1024 * ops), 2)
+        # PRIMARY (clock64 single long run minus the empty-loop calibration at the same config)
+        e = by.get(f"lat:empty:U32:it{LAT_ITERS[-1]}")
+        p = by.get(f"lat:{name}:U32:it{LAT_ITERS[-1]}")
+        if e and p:
+            nops = p["iters"] * 32 * ops
+            ce = statistics.median(e["cyc_runs"])
+            vals = [(c - ce) / nops for c in p["cyc_runs"]]
+            res[name]["lat_cal_cyc"] = round(statistics.median(vals), 2)
+            res[name]["lat_cal_spread"] = [round(min(vals), 2), round(max(vals), 2)]
+            res[name]["lat_raw_cyc"] = round(statistics.median(p["cyc_runs"]) / nops, 2)
+            res[name]["lat_empty_loop_cyc_total"] = ce
         groups = collections.defaultdict(list)
         for lab, r in by.items():
             m = re.match(rf"tp:{re.escape(name)}:K(\d+):W(\d+):it(\d+)$", lab)
@@ -305,11 +316,33 @@ def summarize(recs: list[dict], variants: dict) -> dict:
             rs.sort(key=lambda r: r["iters"])
             xs = [r["block"] * r["K"] * r["U"] * r["iters"] * ops for r in rs]
             fits = [linfit(xs, [sorted(r["cyc_runs"])[i] for r in rs]) for i in range(3)]
-            rates = [1 / f[0] for f in fits]
+            rates = [1 / f[0] if f[0] > 0 else float("inf") for f in fits]
             tp[(k, w)] = dict(rate=round(statistics.median(rates), 2), lo=round(min(rates), 2), hi=round(max(rates), 2),
                               icpt=round(statistics.median(f[1] for f in fits)), r2=min(f[2] for f in fits),
                               ok=all(r["distinct_sms"] == r["grid"] for r in rs),
                               single_point_longest=round(xs[-1] / statistics.median(rs[-1]["cyc_runs"]), 2))
+        cal = {}
+        for (k, w), rs in groups.items():
+            rl = [r for r in rs if r["iters"] == TP_ITERS[-1]]
+            el = by.get(f"tp:empty:K{k}:W{w}:it{TP_ITERS[-1]}")
+            if rl and el and name != "empty":
+                r = rl[0]
+                ce = statistics.median(el["cyc_runs"])
+                tot = r["block"] * r["K"] * r["U"] * r["iters"] * ops
+                rates = [tot / (c - ce) for c in r["cyc_runs"]]
+                cal[(k, w)] = (round(statistics.median(rates), 2), round(min(rates), 2), round(max(rates), 2), ce,
+                               round(statistics.median(tot / c for c in r["cyc_runs"]), 2))
+        if cal:
+            bk = max(cal, key=lambda kw: cal[kw][0])
+            best = cal[bk][0]
+            sat = sorted([kw for kw, v_ in cal.items() if v_[0] >= 0.95 * best], key=lambda kw: (kw[0] * kw[1], kw[1]))
+            res[name]["tp_cal_best"] = best
+            res[name]["tp_cal_best_at"] = bk
+            res[name]["tp_cal_spread"] = [cal[bk][1], cal[bk][2]]
+            res[name]["tp_raw_best_cfg_rate"] = cal[bk][4]
+            res[name]["tp_empty_cyc_at_best"] = cal[bk][3]
+            res[name]["tp_cal_first_95pct"] = sat[0]
+            res[name]["tp_cal_table"] = {f"K{k}W{w}": v_[0] for (k, w), v_ in sorted(cal.items())}
         if tp:
             best_kw = max(tp, key=lambda kw: tp[kw]["rate"])
             best = tp[best_kw]["rate"]
@@ -348,6 +381,9 @@ def run_suite(tag: str, variants: dict, cfgs: list, prm, in_and=0xFFFFFFFF, in_o
     return recs, sass
 
 
+EMPTY = dict(body='asm volatile("// empty" : "+r"(s[j]));', ops=1)
+
+
 def baseline_variants() -> dict:
     return {"base_" + k.replace(".", "_"): dict(body=v, ops=1) for k, v in PARTNERS.items()}
 
@@ -366,6 +402,7 @@ def standard(feature: str, variants: dict, pair_ops: tuple = (), prm=(0,) * 8, i
              sm100_names: tuple = (), tput_ks=(1, 2, 4, 8, 16), tput_ws=(1, 4, 8, 16, 32), extra_cfgs=(), baselines=True):
     """Latency + throughput sweep for every variant, pairing for ``pair_ops`` (with baselines). Emits JSON."""
     allv = dict(variants)
+    allv["empty"] = EMPTY
     if pair_ops:
         if baselines:
             allv.update(baseline_variants())
@@ -398,9 +435,9 @@ def standard(feature: str, variants: dict, pair_ops: tuple = (), prm=(0,) * 8, i
     # pairing interpretation
     for n, v in allv.items():
         if "partner" in v and v["op"] in summ and v["partner"] in summ and n in summ:
-            rx = summ[v["op"]]["tput_best_per_clk_sm"]
-            rp = summ[v["partner"]]["tput_best_per_clk_sm"]
-            pr = summ[n]["tput_best_per_clk_sm"]
+            rx = summ[v["op"]]["tp_cal_best"]
+            rp = summ[v["partner"]]["tp_cal_best"]
+            pr = summ[n]["tp_cal_best"]
             emit({"feature": feature, "pairing": n, "op_alone": rx, "partner_alone": rp, "pair_rate": pr,
                   "if_shared_pipe": round(1 / (1 / rx + 1 / rp), 2), "if_separate_pipes": round(min(rx, rp), 2)})
     return recs, summ, sass

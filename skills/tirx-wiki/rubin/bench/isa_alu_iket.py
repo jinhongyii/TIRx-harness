@@ -6,11 +6,12 @@ Kernel per (variant, mode):
   cta_sync; t1 = clock64  (clock64 delta from thread 0 of each CTA)
 Each op is a forceinline device function with the same asm volatile PTX as isa_alu_<item>.py, called through
 T.cuda.func_call. Modes:
-  lat : grid 1 x block 32 (one warp; every lane runs the same dependent chain), K=1, U=16, ITERS_LAT trips
+  lat : grid 1 x block 32 (one warp; every lane runs the same dependent chain), K=1, U=64, ITERS_LAT trips
   tp  : grid = #SMs x block 512 (16 warps), K=8 chains, U=8, ITERS_TP trips
 "empty" (no op in the loop) calibrates both methods: it measures the loop + clock/IKET overhead.
-usage: python isa_alu_iket.py          (replays itself under run-iket, parses the JSON trace)
-       python isa_alu_iket.py plain    (clock64 only, ordinary compile)
+usage: python isa_alu_iket.py [modes] [variants]        (replays itself under run-iket, parses the JSON trace)
+       python isa_alu_iket.py plain [modes] [variants]  (clock64 only, ordinary compile)
+       modes: comma list of lat,tp; variants: comma list of OPS keys
 """
 import json
 import os
@@ -21,13 +22,14 @@ import numpy as np
 
 from common import emit, from_source
 
-ITERS_LAT, ITERS_TP = 1024, 512
-U_LAT, K_TP, U_TP = 16, 8, 8
+ITERS_LAT, ITERS_TP = 256, 512
+U_LAT, K_TP, U_TP = 64, 8, 8
 
 HDR = ""  # NVRTC: no system headers; use builtin integer types
 OPS = {
     # name: (state dtype, C body using s and c0..c5 -> new s)
-    "empty": ("uint32", None),
+    # calibration: an asm volatile with no instruction keeps the loop (and the per-trip loop overhead)
+    "empty": ("uint32", 'asm volatile("// empty" : "+r"(s));'),
     "lop3": ("uint32", 'asm volatile("lop3.b32 %0, %0, %1, %2, 0x96;" : "+r"(s) : "r"(c0), "r"(c1));'),
     "ffma2": ("uint64", 'asm volatile("fma.rn.f32x2 %0, %0, %1, %2;" : "+l"(s) : "l"(((unsigned long long)c1 << 32) | c0), "l"(((unsigned long long)c3 << 32) | c2));'),
     "R_mixed": ("uint32", 'asm volatile("{.reg .b64 y; fma.rn.f32x2.bf16x2.f32x2.f32x2 y, %1, %2, %3; add.rz.bf16x2.f32x2.f32x2 %0, y, %4;}" '
@@ -108,9 +110,13 @@ def run_all(use_iket: bool):
 
     target = tvm_tirx.target.Target({"kind": "cuda", "arch": "sm_107a"})
     sms = torch.cuda.get_device_properties(0).multi_processor_count
-    for mode in ("lat", "tp"):
+    args = [a for a in sys.argv[1:] if a != "plain"]
+    modes = (args[0] if args else "lat,tp").split(",")
+    names = (args[1] if len(args) > 1 else ",".join(OPS)).split(",")
+    for mode in modes:
         grid = 1 if mode == "lat" else sms
-        for name, (dt, _) in OPS.items():
+        for name in names:
+            dt = OPS[name][0]
             mod = tvm_tirx.IRModule({"main": kernel(name, mode, grid)})
             ex = iket.IketProfiler().compile(mod, target=target) if use_iket else tvm_tirx.compile(mod, target=target, pipeline="tirx")
             K = 1 if mode == "lat" else K_TP
@@ -139,9 +145,36 @@ def main_iket():
 
 
 def summarize_trace(path: Path):
+    """launches[].ranges[] with startTs/endTs in ns (globaltimer, 32 ns granularity). Per range name: per launch,
+    the median warp duration and the span (min start .. max end over warps); median over launches."""
+    import collections
+    import statistics
     d = json.loads(path.read_text())
-    emit({"bench": "alu_iket", "trace_json": str(path), "top_keys": list(d)[:20] if isinstance(d, dict) else type(d).__name__,
-          "head": json.dumps(d)[:2500]})
+    launches = d.get("launches", []) if isinstance(d, dict) else []
+    if launches:
+        l0 = launches[0]
+        emit({"bench": "alu_iket", "trace_json": str(path), "n_launches": len(launches), "launch_keys": list(l0)[:20],
+              "range_keys": list(l0.get("ranges", [{}])[0])[:20] if l0.get("ranges") else None})
+    names = d.get("stringTable", []) if isinstance(d, dict) else []
+    per = collections.defaultdict(list)
+    for la in launches:
+        byname = collections.defaultdict(list)
+        for r in la.get("ranges", []):
+            idx = r.get("rangeNameIdx")
+            nm = names[idx] if idx is not None and idx < len(names) else "?"
+            byname[nm].append(r)
+        for nm, rs in byname.items():
+            durs = [r["endTs"] - r["startTs"] for r in rs]
+            span = max(r["endTs"] for r in rs) - min(r["startTs"] for r in rs)
+            per[nm].append((statistics.median(durs), span, len(rs)))
+    for nm, v in per.items():
+        mode, var = nm.split("_", 1) if "_" in nm else ("?", nm)
+        # first launch of each kernel is the warm-up (run_all launches 4 times and keeps the last 3)
+        emit({"bench": "alu_iket", "iket_range": nm, "mode": mode, "variant": var, "launches": len(v),
+              "warp_dur_ns_per_launch": [x[0] for x in v], "span_ns_per_launch": [x[1] for x in v],
+              "warps_per_launch": v[0][2], "span_ns_median_timed": statistics.median(x[1] for x in v[1:]) if len(v) > 1 else None})
+    if not per:
+        emit({"bench": "alu_iket", "trace_head": json.dumps(d)[:3000]})
 
 
 if __name__ == "__main__":
@@ -149,7 +182,8 @@ if __name__ == "__main__":
         run_all(False)
         sys.exit(0)
     from tvm_tirx.backend.cuda import iket
-    outdir = Path(os.environ.get("IKET_OUT", "/root-vol/rubin-harness/iket_out/alu"))
+    outdir = Path(os.environ.get("IKET_OUT", "/root-vol/rubin-harness/iket_out/alu_" + (sys.argv[1].replace(",", "_") if len(sys.argv) > 1 else "all")))
+    outdir.parent.mkdir(parents=True, exist_ok=True)
     result = iket.run(main_iket, output_dir=outdir, postprocess="json", clobber=True)
     for tj in result.json_traces:
         summarize_trace(tj)
