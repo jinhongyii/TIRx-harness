@@ -1,4 +1,4 @@
-"""isa_move_iket: key rows of results_isa_move.md re-measured in TIRx with clock64 AND IKET side by side.
+"""isa_move_iket: key rows of raw/isa_move.md re-measured in TIRx with clock64 AND IKET side by side.
 
 Every case is one TIRx kernel whose timed region is a single T.cuda.func_call to an inline-asm CUDA
 device function that runs a LONG loop (iters >> 1, because IKET timestamps are %globaltimer ns in

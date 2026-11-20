@@ -1,4 +1,4 @@
-"""ISA sync: IKET cross-check, side by side with clock64, of sections 1-4 of results_isa_sync.md.
+"""ISA sync: IKET cross-check, side by side with clock64, of sections 1-4 of raw/isa_sync.md.
 
 Each measurement is one TVMScript kernel (1 CTA, lane 0 works): for rep in 0..2 {
   tok = prof.range_start(name); t0 = clock64; v = func_call(<timed loop, asm volatile CUDA>); res[rep] = clock64 - t0;

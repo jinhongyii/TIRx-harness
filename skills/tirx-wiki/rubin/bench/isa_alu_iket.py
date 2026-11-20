@@ -1,4 +1,4 @@
-"""isa_alu_iket: the ALU rows of results_isa_alu.md re-timed in TIRx with clock64 AND an IKET range around the
+"""isa_alu_iket: the ALU rows of raw/isa_alu.md re-timed in TIRx with clock64 AND an IKET range around the
 identical timed region (side by side, no slope fitting).
 
 Kernel per (variant, mode):
