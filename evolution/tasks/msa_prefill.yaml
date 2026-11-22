@@ -8,6 +8,21 @@ banned_paths:
   - tirx-kernels/tirx_kernels/msa/**
   - tirx-kernels/tirx_kernels/ported/msa/**
   - tirx-kernels/.agents/sketch/msa/**
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/msa_ops/**
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/experimental/msa_nvfp4_decode/**
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/experimental/cake_msa_icp_indexer/**
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/csrc/blackwell_msa/**
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/csrc/cake_hopper_msa/**
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/csrc/msa_*_nvfp4_specialized.cu
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/jit/blackwell_msa.py
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/jit/cake_hopper_msa.py
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/jit/msa_*_nvfp4_specialized.py
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/trace/templates/msa.py
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/docs/design_docs/nvfp4_msa_paged_kv_layout.md
+  - site-packages/flashinfer/msa_ops/**
+  - site-packages/flashinfer/jit/blackwell_msa.py
+  - site-packages/flashinfer/data/csrc/blackwell_msa/**
+  - site-packages/flashinfer/trace/templates/msa.py
 spec: |
   Implement MiniMax sparse attention prefill on B200 (sm_100) with the
   msa_sparse_attention contract. Beat the packaged baseline:
