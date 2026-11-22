@@ -69,7 +69,11 @@ def _patch_init_for_removed_module(parent: Path, module_name: str) -> None:
     text = init_path.read_text()
     original = text
 
-    # Drop common import/export lines for the removed child.
+    # Drop common import/export lines for the removed child, including
+    # parenthesized multi-line imports.
+    text = re.sub(
+        rf"^from \.{re.escape(module_name)} import \([^)]*\)[^\n]*\n", "", text, flags=re.MULTILINE
+    )
     text = re.sub(rf"^from \.{re.escape(module_name)} import .*\n", "", text, flags=re.MULTILINE)
     text = re.sub(rf"^from \. import .*{re.escape(module_name)}.*\n", "", text, flags=re.MULTILINE)
     text = re.sub(rf"^import .*{re.escape(module_name)}.*\n", "", text, flags=re.MULTILINE)
