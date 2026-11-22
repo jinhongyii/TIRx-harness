@@ -29,6 +29,8 @@ banned_paths:
   - .claude/skills/tirx-wiki/references/repos/flashinfer/csrc/sparse_mla_sm120/**
   - .claude/skills/tirx-wiki/references/repos/flashinfer/include/flashinfer/attention/sparse_mla_sm120/**
   - .claude/skills/tirx-wiki/references/repos/flashinfer/include/flashinfer/trtllm/fmha/**
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/jit/cake_dsv4*.py
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/jit/cake_sparse_mla_sm120_*.py
   # FlashAttention-4 sparse MLA in the reference copy.
   - .claude/skills/tirx-wiki/references/repos/flash-attention/flash_attn/cute/flash_fwd_mla*.py
   - .claude/skills/tirx-wiki/references/repos/flash-attention/flash_attn/cute/flash_bwd_mla*.py
