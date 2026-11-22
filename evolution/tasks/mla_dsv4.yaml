@@ -9,6 +9,38 @@ banned_paths:
   - tirx-kernels/tirx_kernels/mla/**
   - tirx-kernels/tirx_kernels/bench_suite/config/mla/**
   - tirx-kernels/tests/test_mla_numerics.py
+  # Near-solutions: sparse MLA / DSA / DSV4 attention on any arch or language.
+  # tirx-kernels entries are also removed from the tirx-wiki reference copy.
+  - tirx-kernels/tirx_kernels/ported/flashmla/**
+  - tirx-kernels/tirx_kernels/bench_suite/config/ported/flashmla/**
+  - tirx-kernels/tirx_kernels/ported/cudnn/dsa/**
+  - tirx-kernels/tirx_kernels/bench_suite/config/ported/cudnn/dsa/**
+  - tirx-kernels/.agents/sketch/cudnn/sm100_dsa*
+  # FlashInfer source in the tirx-wiki reference copy.
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/cute_dsl/attention/dsa/**
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/cute_dsl/attention/wrappers/batch_hca.py
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/experimental/deepseek_v41/**
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/experimental/nvfp4_sparse_mla_decode/**
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/experimental/nvfp4_mla_decode/**
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/experimental/b12x/attention/**
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/mla/_sparse_mla_sm120/**
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/mla/cake_dsv4.py
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/csrc/cake_dsv4/**
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/csrc/sparse_mla_sm120/**
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/include/flashinfer/attention/sparse_mla_sm120/**
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/include/flashinfer/trtllm/fmha/**
+  # FlashAttention-4 sparse MLA in the reference copy.
+  - .claude/skills/tirx-wiki/references/repos/flash-attention/flash_attn/cute/flash_fwd_mla*.py
+  - .claude/skills/tirx-wiki/references/repos/flash-attention/flash_attn/cute/flash_bwd_mla*.py
+  - .claude/skills/tirx-wiki/references/repos/flash-attention/flash_attn/cute/topk_gather_kv.py
+  - .claude/skills/tirx-wiki/references/repos/flash-attention/AI/SPARSE_MLA_*.md
+  - .claude/skills/tirx-wiki/references/repos/flash-attention/tests/cute/test_flash_attn_mla.py
+  # Installed FlashInfer: the baseline (trtllm-gen) does not import these.
+  - site-packages/flashinfer/cute_dsl/attention/dsa/**
+  - site-packages/flashinfer/cute_dsl/attention/wrappers/batch_hca.py
+  - site-packages/flashinfer/mla/_sparse_mla_*sm120*.py
+  - site-packages/flashinfer/data/csrc/sparse_mla_sm120*
+  - site-packages/flashinfer/data/include/flashinfer/attention/sparse_mla_sm120/**
 spec: |
   Implement DeepSeek-V4 sparse MLA on B200 (sm_100) and beat the packaged
   flashinfer.decode.trtllm_batch_decode_sparse_mla_dsv4 baseline with PDL
