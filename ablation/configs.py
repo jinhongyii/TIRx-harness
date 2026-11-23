@@ -13,8 +13,8 @@ CELLS: dict[str, tuple[str, str]] = {
     "cuda": ("_cuda", "ablation_no_tools"),  # 6. CUDA (+ inline PTX), KB
     "triton": ("_triton", "ablation_no_tools"),  # 7. Triton, KB
 }
-TASKS = ("kda_forward", "mla_dsv4", "msa_prefill")
-SHORT = {"kda_forward": "kda", "mla_dsv4": "mla", "msa_prefill": "msa"}
+TASKS = ("kda_forward", "mla_dsv4", "msa_prefill", "kda_decode")
+SHORT = {"kda_forward": "kda", "mla_dsv4": "mla", "msa_prefill": "msa", "kda_decode": "kdd"}
 
 AGENT = "claude/claude-opus-5-5:max"
 REMOTE = "http://127.0.0.1:9000"

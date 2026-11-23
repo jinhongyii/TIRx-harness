@@ -8,6 +8,29 @@ banned_paths:
   - tirx-kernels/tirx_kernels/kda/**
   - tirx-kernels/tirx_kernels/ported/flashinfer/kda/**
   - tirx-kernels/.agents/sketch/flashinfer/kda/**
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/kda_decode.py
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/kda_kernels/*kda_decode*.py
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/kda_kernels/recurrent_kda.py
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/jit/*kda_decode*.py
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/flashinfer/jit/*kda_packed_t1*.py
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/csrc/kda/*kda_decode*
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/csrc/kda/flashkda_decode*
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/csrc/kda/*packed_t1*
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/benchmarks/bench_*kda_decode*.py
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/benchmarks/bench_recurrent_kda*.py
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/tests/kda/**
+  - .claude/skills/tirx-wiki/references/repos/flashinfer/tests/jit/test_flash_kda_*.py
+  - .claude/skills/tirx-wiki/references/repos/flash-linear-attention/fla/ops/kda/fused_recurrent.py
+  - .claude/skills/tirx-wiki/references/repos/flash-linear-attention/fla/ops/kda/naive.py
+  - site-packages/flashinfer/kda_kernels/recurrent_kda.py
+  - site-packages/flashinfer/kda_kernels/packed_kda_decode_cute.py
+  - site-packages/flashinfer/kda_kernels/fused_kda_decode.py
+  - site-packages/flashinfer/kda_kernels/kda_decode_wy_output_only.py
+  - site-packages/flashinfer/data/csrc/kda/*kda_decode*
+  - site-packages/flashinfer/data/csrc/kda/flashkda_decode*
+  - site-packages/flashinfer/data/csrc/kda/*packed_t1*
+  - site-packages/fla/ops/kda/fused_recurrent.py
+  - site-packages/fla/ops/kda/naive.py
 spec: |
   Implement recurrent Kimi Delta Attention decode on B200 (sm_100) and beat
   flashinfer.kda_decode.recurrent_kda's CuTe-DSL route.
