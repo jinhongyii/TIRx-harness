@@ -23,8 +23,7 @@ N = 64  # fp32 -> 16 chunks of 16 B
 W = -1.5
 
 
-def _kernel(ptx_add: bool = True):
-    canon = "True" if ptx_add else "False"
+def _kernel():
     return from_source(f"""
 @T.function
 def lamport(x: T.Tensor(({N},), "float32"), buf: T.Tensor(({N},), "float32"),
@@ -43,12 +42,9 @@ def lamport(x: T.Tensor(({N},), "float32"), buf: T.Tensor(({N},), "float32"),
     if cta == 1:
         if lane < {N // 4}:
             for i in T.serial(4):
-                if {canon}:
-                    # TVMScript 0.1.0 folds `v + 0.0f` to `v` (apache/tvm-tirx#255), so
-                    # canonicalise -0.0 with an explicit PTX add.
-                    T.ptx["add.rn.f32"](vals[i], x[lane * 4 + i] * T.float32({W}), T.float32(0))
-                else:
-                    vals[i] = x[lane * 4 + i] * T.float32({W}) + T.float32(0)
+                # TVMScript 0.1.0 folds `v + 0.0f` to `v` (apache/tvm-tirx#255), so
+                # canonicalise -0.0 with an explicit PTX add.
+                T.ptx["add.rn.f32"](vals[i], x[lane * 4 + i] * T.float32({W}), T.float32(0))
             T.ptx.mov.b128(
                 packed[0],
                 T.reinterpret(vals[0], ty="uint32"), T.reinterpret(vals[1], ty="uint32"),
@@ -109,6 +105,7 @@ CASES = [
         inputs=_inputs,
         outputs=("out",),
         reference=_reference,
-        notes="hardware-Lamport protocol; harness limitation known, verdicts recorded only",
+        # The protocol orders by data values, which Racecheck does not model.
+        verdicts={"racecheck": "error"},
     )
 ]

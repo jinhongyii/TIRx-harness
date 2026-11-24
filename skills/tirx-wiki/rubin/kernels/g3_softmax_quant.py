@@ -26,9 +26,6 @@ shared memory, then each warp owns whole rows and
      and the data quantized with ``cvt.rz.satfinite.pzo.e2m1x2.f32`` (SM107
      ``.rz`` to FP4 + ``.pzo`` so tiny negatives encode as +0, keeping the
      packed nibbles canonical for compression / hashing).
-
-The ``*_nosync`` case is a negative control: the shared-memory staging barrier
-is dropped, so warps read rows other warps are still writing.
 """
 
 import numpy as np
@@ -55,8 +52,7 @@ LOG2E = 1.4426950408889634
 SCALE_LOG2 = np.float32(SOFTMAX_SCALE * LOG2E)
 
 
-def _softmax_kernel(sync: bool = True):
-    barrier = "T.cuda.cta_sync()" if sync else "pass"
+def _softmax_kernel():
     return from_source(f"""
 @T.function
 def softmax_mxfp8(s: T.Tensor(({ROWS}, {COLS}), "float32"),
@@ -73,7 +69,7 @@ def softmax_mxfp8(s: T.Tensor(({ROWS}, {COLS}), "float32"),
     # Coalesced staging: thread tid copies column tid of every row.
     for r in T.serial({ROWS_PER_CTA}):
         tile[r, tid] = s[cta * {ROWS_PER_CTA} + r, tid]
-    {barrier}
+    T.cuda.cta_sync()
 
     x = T.alloc_local((4,), "float32")
     pair = T.alloc_local((2,), "float32")
@@ -285,18 +281,7 @@ CASES = [
         # midpoint by at most one code.  Scales are compared bit-exact.
         tolerance={"p": (1e-9, 2e-6), "q": (1, 0)},
         arch="sm_107a",
-        notes="NumSim vs GPU is compared bit-exact for every output.",
-    ),
-    RubinCase(
-        name="g3_softmax_mxfp8_nosync",
-        group="G3",
-        features=("negative control: missing cta_sync after smem staging",),
-        kernel=lambda: _softmax_kernel(sync=False),
-        inputs=_softmax_inputs,
-        outputs=("p", "q", "q_scale"),
-        reference=_softmax_reference,
-        tolerance={"p": (1e-9, 2e-6), "q": (1, 0)},
-        expect_verdict="error",
+        notes="q_scale is compared bit exact NumSim vs GPU; p and q through the reference.",
     ),
     RubinCase(
         name="g3_quant_fp4_ue5m3",

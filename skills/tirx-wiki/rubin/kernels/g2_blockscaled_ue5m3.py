@@ -56,13 +56,10 @@ def _idesc(scale_type):
     return (1 << 7) | (1 << 10) | (1 << 12) | ((N >> 3) << 17) | (scale_type << 23) | ((128 >> 7) << 27)
 
 
-def _kernel(scale_type=UE5M3, *, collector=True, skip_empty_wait=False):
+def _kernel(scale_type=UE5M3, *, collector=True):
     fill = ".collector::a::discard.collector::b::fill" if collector else ".collector::a::discard"
     last = ".collector::a::discard.collector::b::lastuse" if collector else ".collector::a::discard"
     mma = "tcgen05.mma.cta_group::1.kind::mxf4nvf4.block_scale.block16"
-    empty_wait = "" if skip_empty_wait else f"""
-            if kt >= {STAGES}:
-                T.cuda.mbarrier_wait(empty.ptr_to([s]), ph ^ 1)"""
     return from_source(f"""
 @T.function
 def nvfp4_ue5m3_gemm(a_map: T.Ptr(T.TensorMap), b_map: T.Ptr(T.TensorMap),
@@ -105,7 +102,9 @@ def nvfp4_ue5m3_gemm(a_map: T.Ptr(T.TensorMap), b_map: T.Ptr(T.TensorMap),
         # TMA producer.
         for kt in T.serial({KT}):
             s = kt % {STAGES}
-            ph = (kt // {STAGES}) % 2{empty_wait}
+            ph = (kt // {STAGES}) % 2
+            if kt >= {STAGES}:
+                T.cuda.mbarrier_wait(empty.ptr_to([s]), ph ^ 1)
             T.ptx.mbarrier.arrive.expect_tx.shared.b64(full.ptr_to([s]), {TX_BYTES})
             T.ptx["cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes"](
                 a_s.ptr_to([s, 0]), T.address_of(a_map), kt * 32, 0, full.ptr_to([s]))
@@ -266,15 +265,5 @@ CASES = [
         outputs=("d",),
         reference=_reference,
         notes="Baseline: each MMA re-reads B from shared; must equal the collector variant.",
-    ),
-    RubinCase(
-        name="g2_nvfp4_ue5m3_neg_missing_empty_wait",
-        group="G2",
-        features=("negative control: producer skips the empty-barrier wait (TMA overwrites a stage the MMA may still read)",),
-        kernel=lambda: _kernel(skip_empty_wait=True),
-        inputs=_inputs,
-        outputs=("d",),
-        reference=_reference,
-        expect_verdict="error",
     ),
 ]

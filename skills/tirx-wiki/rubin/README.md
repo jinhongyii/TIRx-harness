@@ -103,14 +103,15 @@ To find a feature, search this file for the PTX spelling (e.g.
 
 ## Example kernels
 
-Every kernel in [kernels/](kernels/) has an independent NumPy reference,
-passes Synccheck, Racecheck and NumSim, and matches the reference on VR200.
-Some files also contain negative controls (deliberately broken variants).
-From a TIRx-harness checkout with `tirx-harness` installed:
+Every kernel in [kernels/](kernels/) exposes `CASES`, each with an
+independent NumPy reference ([kernels/case.py](kernels/case.py)).
+`tools/tests/numsim/rubin_wiki/test_rubin_wiki_kernels.py` checks that each
+case is clean in Synccheck and Racecheck (or gets the verdict the case
+documents), that NumSim matches the reference, and, on an SM107 GPU, that the
+device matches the reference and NumSim:
 
 ```bash
-PYTHONPATH=$PWD/tools python skills/tirx-wiki/rubin/run_checks.py            # all cases, no GPU
-PYTHONPATH=$PWD/tools python skills/tirx-wiki/rubin/run_checks.py G2 --gpu   # one group, plus SM107 GPU
+pytest tools/tests/numsim/rubin_wiki -n auto
 ```
 
 ---
@@ -152,10 +153,6 @@ PYTHONPATH=$PWD/tools python skills/tirx-wiki/rubin/run_checks.py G2 --gpu   # o
     desc = T.bitwise_or(T.bitwise_and(desc, T.bitwise_not(T.uint64(0x7FFF))),
         T.cast(T.shift_right(T.cuda.cvta_generic_to_shared(T.address_of(ptr)), T.uint32(4)), "uint64"))
     ```
-  - Until mlc-ai/TIRx-harness#64 lands, NumSim and the checkers reject such
-    an operand with
-    `raw tcgen05.cp descriptor uses unsupported reserved/base/LBO-mode bits`,
-    although the kernel is correct.
 - **Example.** [g1_oversized_smem.py](kernels/g1_oversized_smem.py): a
   10-stage × 32KB TMA ring GEMV.
 
@@ -535,7 +532,8 @@ sm_107f, PTX 9.4.*
   - A TMA store or reduction with a dimension override is clipped at the
     overridden bounds.
 - **Example.** [g4_ragged_gather.py](kernels/g4_ragged_gather.py): an MoE
-  ragged gather with one descriptor.
+  ragged gather with one descriptor; `g4_ragged_gather_packed_store_dim_override`
+  relies on the store clipping.
 
 ### 32-bit multicast mask (`multicast::cluster::32b`)
 *On `cp.async.bulk{.tensor}`, `mbarrier.{arrive,arrive_drop,expect_tx,complete_tx}`
@@ -841,5 +839,4 @@ PTX 9.4, sm_80+ (not SM107-only).*
 - **Measured.** Not measured.
 - **TIRx.** Not expressible: TIRx cannot emit `.minperctamemory`, and without
   it ptxas rejects the registers. NumSim does not model them.
-- **Example.** [g6_percta_memory.py](kernels/g6_percta_memory.py) documents
-  the gap.
+- **Example.** None.

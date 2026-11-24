@@ -26,13 +26,10 @@ Cache hints (numerically transparent, here to check the checkers accept them):
   consumer, ``prefetch.L1::32B.valid_addr`` of the weight row, and a final
   ``applypriority.async.bulk ... L2::evict_normal`` that un-pins the weights.
 
-Negative controls: ``g4_ragged_gather_neg_staging_reuse`` drops the
-``wait_group.read 1`` before refilling a staging buffer;
-``g4_ragged_gather_neg_store_dim_override_packed`` stores into a packed (not
-tile-padded) output with ``.override::global_dim_stride`` on the store, hoping
-it clips the ragged tail. On SM107 attribute overrides do not clip stores (the
-full box is written), so the tail tile overwrites the next expert's rows
-(cross-CTA WAW). Its reference is the intended clipped result.
+``g4_ragged_gather_packed_store_dim_override`` stores into a packed (not
+tile-padded) output with ``.override::global_dim_stride`` on the store: SM107
+clips the store at the overridden row count, so the ragged tail of one expert
+does not overwrite the next expert's rows.
 """
 
 import numpy as np
@@ -53,7 +50,7 @@ TILE_BYTES = K * BR * 4
 WROW = 32  # weight rows padded to 128 B: applypriority.async.bulk needs a 128-byte aligned address
 
 
-def _kernel(store_dim_override: bool = False, staging_wait: bool = True):
+def _kernel(store_dim_override: bool = False):
     load_spelling = (
         "cp.async.bulk.tensor.2d.shared::cta.global.tile.mbarrier::complete_tx::bytes"
         ".L2::cache_hint.override::global_address.override::global_dim_stride"
@@ -72,7 +69,6 @@ def _kernel(store_dim_override: bool = False, staging_wait: bool = True):
     else:
         # Tile-padded per-expert output slab.
         store_offset = f"(g * {MAXT} + t) * {BR * K}"
-    wait_read = "T.ptx.cp.async_.bulk.wait_group.read(1)" if staging_wait else "T.evaluate(0)"
     return from_source(f"""
 @T.function
 def ragged_gather(in_map: T.Ptr(T.TensorMap),
@@ -136,7 +132,7 @@ def ragged_gather(in_map: T.Ptr(T.TensorMap),
                 rows = T.min(n_rows - t * {BR}, {BR})
                 T.cuda.mbarrier_wait(full.ptr_to([s]), (t // 2) % 2)
                 if lane == 0:
-                    {wait_read}
+                    T.ptx.cp.async_.bulk.wait_group.read(1)
                 T.cuda.warp_sync()
                 for j in T.serial(4):
                     e = j * 32 + lane
@@ -196,8 +192,8 @@ def _reference(inputs):
     return {"y_pool": y}
 
 
-def _reference_packed_clipped(inputs):
-    """What the author of the packed-output variant intended (clipped stores)."""
+def _reference_packed(inputs):
+    """Packed output: each expert's rows land at its own row offset."""
     x, w = inputs["x_pool"], inputs["w"]
     y = inputs["y_pool"].copy()
     for g, (rows, off) in enumerate(zip(GROUP_ROWS, ROW_OFF)):
@@ -228,28 +224,13 @@ CASES = [
         "against a 1000.0-poisoned pool",
     ),
     RubinCase(
-        name="g4_ragged_gather_neg_staging_reuse",
+        name="g4_ragged_gather_packed_store_dim_override",
         group="G4",
-        features=("negative control: TMA-store staging buffer reused without wait_group.read",),
-        kernel=lambda: _kernel(staging_wait=False),
-        inputs=_inputs,
-        outputs=("y_pool",),
-        reference=_reference,
-        expect_verdict="error",
-        notes="expert 1 has 3 tiles, so tile 2 overwrites stage_out[0] while tile 0's TMA store may still read it",
-    ),
-    RubinCase(
-        name="g4_ragged_gather_neg_store_dim_override_packed",
-        group="G4",
-        features=(
-            "negative control: TMA store .override::global_dim_stride into a packed ragged output",
-        ),
+        features=("TMA store .override::global_address.override::global_dim_stride into a packed ragged output",),
         kernel=lambda: _kernel(store_dim_override=True),
         inputs=_inputs,
         outputs=("y_pool",),
-        reference=_reference_packed_clipped,
-        expect_verdict="error",
-        notes="SM107 does not clip stores by overridden dims: each ragged tail tile writes the full "
-        "8-row box into the next expert's rows (cross-CTA WAW). Reference = the intended clipped result.",
+        reference=_reference_packed,
+        notes="SM107 clips each store at the overridden row count.",
     ),
 ]

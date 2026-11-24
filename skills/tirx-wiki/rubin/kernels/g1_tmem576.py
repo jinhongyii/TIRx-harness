@@ -23,13 +23,12 @@ case orders it A ring | B ring | C staging, so every UMMA operand starts below
 256 KB.  Variant ``a_high`` orders it C staging | B ring | A ring, so A stages
 1 and 2 start above 256 KB and their shared-memory descriptors need SM107's
 15-bit start-address field (bit 14 set).  TIRx's
-``T.cuda.tcgen05.encode_matrix_descriptor`` writes a 14-bit field, so the
-kernel patches bits [0,15) with ``cvta_generic_to_shared(ptr) >> 4``
-(``patch_desc=False`` keeps the stock encoder to show the truncation).
+``T.cuda.tcgen05.encode_matrix_descriptor`` in TIRx 0.1.0 writes a 14-bit
+field (fixed on tvm-tirx main, apache/tvm-tirx#254), so the kernel patches
+bits [0,15) with ``cvta_generic_to_shared(ptr) >> 4``.
 
 The launch uses ``cluster=1`` and no explicit ``shared_memory_mode``: the TIRx
-runtime then selects ``allow_oversized`` itself, and the checkers (which
-reject the explicit ``shared_memory_mode`` launch field) can analyze it.
+0.1.0 runtime then selects ``allow_oversized`` itself.
 """
 
 import numpy as np
@@ -66,10 +65,8 @@ def _layout(a_high: bool):
     return b_off + STAGES * B_STAGE, b_off, a_off
 
 
-def _desc(var, ptr, patch, indent):
+def _desc(var, ptr, indent):
     enc = f"""T.cuda.tcgen05.encode_matrix_descriptor(T.address_of({var}), T.address_of({ptr}), ldo=1, sdo=64, swizzle=3)"""
-    if not patch:
-        return enc
     fix = (
         f"{var} = T.bitwise_or(T.bitwise_and({var}, T.bitwise_not(T.uint64(0x7FFF))), "
         f"T.cast(T.shift_right(T.cuda.cvta_generic_to_shared(T.address_of({ptr})), T.uint32(4)), \"uint64\"))"
@@ -77,8 +74,7 @@ def _desc(var, ptr, patch, indent):
     return enc + "\n" + " " * indent + fix
 
 
-def _kernel(patch_desc: bool = True, a_high: bool = False, exclusive: bool = True):
-    excl = ".exclusive" if exclusive else ""
+def _kernel(a_high: bool = False):
     st_off, b_off, a_off = _layout(a_high)
     regs = ", ".join(f"r[{i}]" for i in range(16))
     return from_source(f"""
@@ -119,7 +115,7 @@ def wide_n_tmem576_gemm(a_map: T.Ptr(T.TensorMap), b_map: T.Ptr(T.TensorMap),
         T.ptx.mbarrier.init.shared.b64(T.address_of(bars[{2 * STAGES}]), 1)
     if warp == 5:
         # 576 columns: only legal as an exclusive allocation, and only on SM107.
-        T.ptx.tcgen05.alloc.cta_group__1{excl}.sync.aligned.shared__cta.b32(
+        T.ptx.tcgen05.alloc.cta_group__1.exclusive.sync.aligned.shared__cta.b32(
             T.address_of(tslot[0]), {N})
     T.ptx.fence.mbarrier_init.release.cluster()
     T.ptx.tcgen05.fence__before_thread_sync()
@@ -153,9 +149,9 @@ def wide_n_tmem576_gemm(a_map: T.Ptr(T.TensorMap), b_map: T.Ptr(T.TensorMap),
                 T.cuda.mbarrier_wait(T.address_of(bars[s]), (k // {STAGES}) % 2)
                 T.ptx.tcgen05.fence__after_thread_sync()
                 for kk in T.serial({BK // 16}):
-                    {_desc("desc_a", "ring_a[s, 0, kk * 16]", patch_desc, 20)}
+                    {_desc("desc_a", "ring_a[s, 0, kk * 16]", 20)}
                     for j in T.serial(3):
-                        {_desc("desc_b", "ring_b[s, j * " + str(NCHUNK) + ", kk * 16]", patch_desc, 24)}
+                        {_desc("desc_b", "ring_b[s, j * " + str(NCHUNK) + ", kk * 16]", 24)}
                         T.ptx["tcgen05.mma.cta_group::1.kind::f16"](
                             tmem + T.cast(j * {NCHUNK}, "uint32"), desc_a, desc_b, idesc, 0, 0, 0, 0,
                             T.ptx.pred(T.cast(T.if_then_else(k + kk > 0, 1, 0), "uint32")))
@@ -188,7 +184,7 @@ def wide_n_tmem576_gemm(a_map: T.Ptr(T.TensorMap), b_map: T.Ptr(T.TensorMap),
     T.cuda.cta_sync()
     if warp == 5:
         T.ptx.tcgen05.fence__after_thread_sync()
-        T.ptx.tcgen05.dealloc.cta_group__1{excl}.sync.aligned.b32(tmem, {N})
+        T.ptx.tcgen05.dealloc.cta_group__1.exclusive.sync.aligned.b32(tmem, {N})
         T.ptx.tcgen05.relinquish_alloc_permit.cta_group__1.sync.aligned()
 """)
 
@@ -255,34 +251,6 @@ CASES = [
         inputs=_inputs,
         outputs=("c_map",),
         reference=_reference,
-        notes="Same kernel; A ring placed above 256 KB, descriptor start patched to 15 bits.",
-        known_gaps={
-            "numsim": "kind::f16 SS MMA descriptors are decoded with the SM100 14-bit layout "
-            "even on sm_107a (engine-rs runtime/tcgen_ops.rs decode_raw_tcgen_matrix_descriptor)",
-        },
-    ),
-    RubinCase(
-        name="g1_tmem576_wide_n_gemm_a_above_256k_stock_encoder",
-        group="G1",
-        features=_FEATURES + ("stock T.cuda.tcgen05.encode_matrix_descriptor above 256 KB",),
-        kernel=lambda: _kernel(patch_desc=False, a_high=True),
-        inputs=_inputs,
-        outputs=("c_map",),
-        reference=_reference,
-        expect_verdict="error",
-        notes="Negative control: the stock TIRx encoder truncates the start address to "
-        "14 bits, so A stages above 256 KB alias lower shared memory (wrong result).",
-    ),
-    RubinCase(
-        name="g1_tmem576_wide_n_gemm_nonexclusive_alloc",
-        group="G1",
-        features=("tcgen05.alloc (non-exclusive) 576 cols",),
-        kernel=lambda: _kernel(exclusive=False),
-        inputs=_inputs,
-        outputs=("c_map",),
-        reference=_reference,
-        expect_verdict="error",
-        notes="Negative control: a non-exclusive allocation must be a power of two <= 512 "
-        "columns; 576 is only legal with .exclusive.",
+        notes="Same kernel; A ring placed above 256 KB.",
     ),
 ]

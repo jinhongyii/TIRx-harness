@@ -141,12 +141,10 @@ CASES = [
         # The bf16 output "y" is checked against the reference only through
         # y_f32; it is compared bit-exact NumSim vs GPU (a 1-ulp bf16 flip vs the
         # exact reference is legitimate when rot lands within 1e-5 of a bf16
-        # rounding midpoint).
+        # rounding midpoint). NumSim's approximate trig is within the PTX bound
+        # but not bit-identical to the GPU, so y is not compared NumSim vs GPU.
         tolerance={"y_f32": (1e-5, 0)},
-        known_gaps={
-            "y_vs_ref": "bf16 bits may differ by 1 ulp from the exact reference (approx trig near a"
-            " rounding midpoint); bit-exactness is required only NumSim vs GPU"
-        },
+        skip_reference=("y",),
         arch="sm_107a",
     ),
 ]

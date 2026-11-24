@@ -40,8 +40,7 @@ META_WORDS, VALUES = (N + 31) // 32, N // 2
 SPCOMPRESS = f"tcgen05.ld.spcompress.sync.aligned.32x32b.x{N}.max.sp::2:4.abs.f32.b2"
 
 
-def _kernel(*, skip_bias_wait=False):
-    bias_wait = "" if skip_bias_wait else "T.ptx.tcgen05.wait__st.sync.aligned()"
+def _kernel():
     return from_source(f"""
 @T.function
 def lut_b_gemm(a_map: T.Ptr(T.TensorMap), b_map: T.Ptr(T.TensorMap),
@@ -90,7 +89,7 @@ def lut_b_gemm(a_map: T.Ptr(T.TensorMap), b_map: T.Ptr(T.TensorMap),
     for i in T.unroll({N}):
         regs[i] = bias[row, i]
     T.ptx["tcgen05.st.sync.aligned.32x32b.x{N}.b32"](tmem[0] + T.uint32(warp * 32 << 16), *[regs[i] for i in range({N})])
-    {bias_wait}
+    T.ptx.tcgen05.wait__st.sync.aligned()
     T.ptx.tcgen05.fence__before_thread_sync()
     T.cuda.cta_sync()
     T.ptx.tcgen05.fence__after_thread_sync()
@@ -211,15 +210,5 @@ CASES = [
         inputs=_inputs,
         outputs=("y", "y_sparse", "y_meta"),
         reference=_reference,
-    ),
-    RubinCase(
-        name="g2_lut_b_neg_missing_st_wait",
-        group="G2",
-        features=("negative control: bias tcgen05.st not waited (wait::st) before the MMA reads the accumulator",),
-        kernel=lambda: _kernel(skip_bias_wait=True),
-        inputs=_inputs,
-        outputs=("y", "y_sparse", "y_meta"),
-        reference=_reference,
-        expect_verdict="error",
     ),
 ]

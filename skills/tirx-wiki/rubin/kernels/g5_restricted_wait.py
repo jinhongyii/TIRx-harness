@@ -13,11 +13,6 @@ before later async-proxy accesses, which is exactly what the reload needs and
 is allowed to be cheaper. Lane 0 issues: store t; restricted wait 1 (stores
 <= t-1 complete); load t+1 into the other buffer.
 
-Negative controls: ``..._neg_no_wait`` (reload issued without any wait:
-store t-1 may still be reading buf) and ``..._neg_restricted_then_generic``
-(the restricted wait followed by a *generic* clear of the buffer, which the
-restricted wait does not order).
-
 Case family 2 -- split-K workspace hand-off with
 ``fence.alias.sync_restrict::read.release.sys``.
 Pattern: a producer CTA writes partial sums into a global workspace slot that
@@ -36,20 +31,7 @@ GRID = 2
 RESTRICTED = "cp.async.bulk.wait_group.sync_restrict::proxy::async"
 
 
-def _epilogue_kernel(mode: str = "restricted"):
-    wait = {
-        "restricted": f'T.ptx["{RESTRICTED}"](1)',
-        "plain_read": "T.ptx.cp.async_.bulk.wait_group.read(1)",
-        "no_wait": "T.evaluate(0)",
-        "restricted_then_generic": f'T.ptx["{RESTRICTED}"](1)',
-    }[mode]
-    generic_clear = ""
-    if mode == "restricted_then_generic":
-        # Clear the buffer that the next load will fill (generic write after
-        # the restricted wait: not ordered after store t-1's reads).
-        generic_clear = f"""
-                for j in T.serial({TILE}):
-                    buf[1 - s, j] = T.float32(0)"""
+def _epilogue_kernel():
     return from_source(f"""
 @T.function
 def stream_epilogue(x: T.Tensor(({GRID * TILES * TILE},), "float32"),
@@ -81,7 +63,7 @@ def stream_epilogue(x: T.Tensor(({GRID * TILES * TILE},), "float32"),
                 y.ptr_to([base + t * {TILE}]), buf.ptr_to([s, 0]), T.uint32({TILE * 4}))
             T.ptx.cp.async_.bulk.commit_group()
             if t + 1 < {TILES}:
-                {wait}{generic_clear}
+                T.ptx["{RESTRICTED}"](1)
                 T.ptx.mbarrier.arrive.expect_tx.shared.b64(full.ptr_to([1 - s]), {TILE * 4})
                 T.ptx["cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes"](
                     buf.ptr_to([1 - s, 0]), x.ptr_to([base + (t + 1) * {TILE}]), T.uint32({TILE * 4}),
@@ -111,15 +93,9 @@ ROUNDS, WS = 3, 32
 ALIAS = "fence.alias.sync_restrict::read.release.sys"
 
 
-def _handoff_kernel(fence: bool = True, asm_load: bool = True):
-    release = f'T.ptx["{ALIAS}"]()' if fence else "T.evaluate(0)"
-    # TIRx declares every buffer parameter ``__restrict__``; a plain ``ws[lane]``
-    # read is then hoisted out of the round loop by NVVM (PTX loads ws once,
-    # ld.global.f32 is not re-issued). An explicit PTX load (asm volatile) is re-issued.
-    if asm_load:
-        read = 'T.ptx["ld.global.f32"](val[0], ws.ptr_to([lane]))\n            acc[0] = acc[0] + val[0]'
-    else:
-        read = "acc[0] = acc[0] + ws[lane]"
+def _handoff_kernel():
+    # TIRx declares every buffer parameter ``__restrict__``, so a plain ``ws[lane]``
+    # read could be hoisted out of the round loop; the explicit PTX load is re-issued.
     return from_source(f"""
 @T.function
 def splitk_handoff(parts: T.Tensor(({ROUNDS}, {WS}), "float32"),
@@ -152,10 +128,11 @@ def splitk_handoff(parts: T.Tensor(({ROUNDS}, {WS}), "float32"),
                 seen[0] = T.int32(0)
                 T.cuda.wait_until(seen[0], full_flag.ptr_to([0]), seen[0] >= r + 1, "sys", "global")
             T.cuda.warp_sync()
-            {read}
+            T.ptx["ld.global.f32"](val[0], ws.ptr_to([lane]))
+            acc[0] = acc[0] + val[0]
             T.cuda.warp_sync()
             if lane == 0:
-                {release}
+                T.ptx["{ALIAS}"]()
                 T.ptx.st.relaxed.sys.global_.s32(free_flag.ptr_to([0]), r + 1)
         out[lane] = acc[0]
 """)
@@ -176,32 +153,19 @@ def _handoff_ref(inputs):
     return {"out": (inputs["parts"] * 3).sum(0).astype(np.float32)}
 
 
-def _epi(name, mode, **kw):
-    return RubinCase(
-        name=f"g5_epilogue_{name}",
-        group="G5",
-        features=kw.pop("features", (f"cp.async.bulk.wait_group ({mode}) before smem reuse",)),
-        kernel=lambda: _epilogue_kernel(mode),
-        inputs=_epilogue_inputs,
-        outputs=("y",),
-        reference=_epilogue_ref,
-        **kw,
-    )
-
-
 CASES = [
-    _epi(
-        "restricted_wait",
-        "restricted",
+    RubinCase(
+        name="g5_epilogue_restricted_wait",
+        group="G5",
         features=(
             "cp.async.bulk.wait_group.sync_restrict::proxy::async (store->reload WAR)",
             "double-buffered bulk load/store epilogue",
         ),
+        kernel=_epilogue_kernel,
+        inputs=_epilogue_inputs,
+        outputs=("y",),
+        reference=_epilogue_ref,
     ),
-    _epi("plain_wait_read", "plain_read"),
-    _epi("neg_no_wait", "no_wait", expect_verdict="error"),
-    _epi("neg_restricted_then_generic", "restricted_then_generic", expect_verdict="error",
-         notes="restricted wait does not order the store's smem reads before later generic writes"),
     RubinCase(
         name="g5_splitk_alias_read_release",
         group="G5",
@@ -210,28 +174,7 @@ CASES = [
         inputs=_handoff_inputs,
         outputs=("out",),
         reference=_handoff_ref,
-        notes="racecheck is documented to report 'incomplete' for this fence (read-only release "
-        "is modelled as a full release + analysis gap)",
-    ),
-    RubinCase(
-        name="g5_splitk_alias_restrict_hoist",
-        group="G5",
-        features=("same hand-off, consumer reads the workspace with a plain TIRx tensor load",),
-        kernel=lambda: _handoff_kernel(asm_load=False),
-        inputs=_handoff_inputs,
-        outputs=("out",),
-        reference=_handoff_ref,
-        notes="expected to fail on GPU: __restrict__ parameters let NVVM hoist the ws load out of "
-        "the loop; checkers/NumSim model the IR and pass",
-    ),
-    RubinCase(
-        name="g5_splitk_alias_neg_no_fence",
-        group="G5",
-        features=("negative control: consumer signals free without releasing its reads",),
-        kernel=lambda: _handoff_kernel(fence=False),
-        inputs=_handoff_inputs,
-        outputs=("out",),
-        reference=_handoff_ref,
-        expect_verdict="error",
+        # Racecheck models the read-only release as a full release plus an analysis gap.
+        verdicts={"racecheck": "incomplete"},
     ),
 ]

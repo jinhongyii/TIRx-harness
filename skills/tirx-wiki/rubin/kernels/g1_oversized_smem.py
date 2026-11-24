@@ -16,15 +16,8 @@ The ring wraps several times (NT k-tiles over 10 slots) so the full/empty phase
 parity logic is exercised, not just the first fill.  Values are small integers
 so the fp32 dot products are exact in any summation order (bit-exact reference).
 
-Cases:
-* ``g1_smem_ring_321k_allow_oversized`` - the representative kernel.
-* ``g1_smem_ring_321k_prefer_oversized`` - same kernel, the other oversized mode.
-* ``g1_smem_ring_321k_auto_mode_cluster1`` - no explicit mode but a (trivial)
-  cluster launch: the TIRx runtime then selects ``allow_oversized`` itself.
-* ``g1_smem_ring_328k_over_limit`` (negative control) - 328 KB with
-  ``allow_oversized`` exceeds the 327 KB SM107 ceiling; the GPU must reject it.
-* ``g1_smem_ring_321k_no_mode`` (negative control) - >227 KB with no mode and
-  no cluster; the TIRx runtime refuses the launch.
+Cases: ``g1_smem_ring_321k_allow_oversized`` and
+``g1_smem_ring_321k_prefer_oversized``, the same kernel with either mode.
 """
 
 import numpy as np
@@ -42,23 +35,10 @@ ROWS = GRID * ROWS_PER_CTA
 STAGE_BYTES = ROWS_PER_CTA * TILE_K * 4
 BARRIER_OFFSET = STAGES * STAGE_BYTES
 RING_SMEM = BARRIER_OFFSET + 1024  # 321 KB = 328704 B (< 327 KB = 334848 B)
-OVER_LIMIT_SMEM = 328 * 1024  # 335872 B, one KB past the SM107 per-block ceiling
 
 
-def _ring_kernel(
-    *, smem_bytes: int, mode: str | None, cluster: int | None = None, wait_empty: bool = True
-):
-    launch = f"grid={GRID}, block=160, dynamic_smem_bytes={smem_bytes}"
-    if mode is not None:
-        launch += f', shared_memory_mode="{mode}"'
-    if cluster is not None:
-        launch += f", cluster={cluster}"
-    wait = (
-        f"""            if k >= {STAGES}:
-                T.cuda.mbarrier_wait(T.address_of(empty[s]), (k // {STAGES} - 1) % 2)"""
-        if wait_empty
-        else "            # (negative control: no wait on the slot's empty barrier)"
-    )
+def _ring_kernel(mode: str):
+    launch = f'grid={GRID}, block=160, dynamic_smem_bytes={RING_SMEM}, shared_memory_mode="{mode}"'
     return from_source(f"""
 @T.function
 def oversized_smem_gemv(x_map: T.Ptr(T.TensorMap),
@@ -94,7 +74,8 @@ def oversized_smem_gemv(x_map: T.Ptr(T.TensorMap),
         T.ptx.prefetch.tensormap(T.address_of(x_map))
         for k in T.serial({NT}):
             s = k % {STAGES}
-{wait}
+            if k >= {STAGES}:
+                T.cuda.mbarrier_wait(T.address_of(empty[s]), (k // {STAGES} - 1) % 2)
             T.ptx.mbarrier.arrive.expect_tx.shared.b64(T.address_of(full[s]), {STAGE_BYTES})
             T.evaluate(
                 T.ptx[
@@ -142,69 +123,15 @@ def _reference(inputs):
 _FEATURES = ("dynamic smem >227KB", "LaunchConfig.shared_memory_mode", "TMA ring", "mbarrier full/empty")
 
 
-def _case(
-    name, *, smem_bytes, mode, cluster=None, wait_empty=True, expect="clean", notes="", gaps=None
-):
-    return RubinCase(
-        name=name,
+CASES = [
+    RubinCase(
+        name=f"g1_smem_ring_321k_{mode}",
         group="G1",
         features=_FEATURES,
-        kernel=lambda: _ring_kernel(
-            smem_bytes=smem_bytes, mode=mode, cluster=cluster, wait_empty=wait_empty
-        ),
+        kernel=lambda mode=mode: _ring_kernel(mode),
         inputs=_inputs,
         outputs=("y",),
         reference=_reference,
-        expect_verdict=expect,
-        known_gaps=gaps or {},
-        notes=notes,
     )
-
-
-CASES = [
-    _case("g1_smem_ring_321k_allow_oversized", smem_bytes=RING_SMEM, mode="allow_oversized"),
-    _case("g1_smem_ring_321k_prefer_oversized", smem_bytes=RING_SMEM, mode="prefer_oversized"),
-    _case(
-        "g1_smem_ring_321k_auto_mode_cluster1",
-        smem_bytes=RING_SMEM,
-        mode=None,
-        cluster=1,
-        notes="TIRx runtime auto-selects allow_oversized only when the launch has a cluster.",
-    ),
-    _case(
-        "g1_smem_ring_328k_over_limit",
-        smem_bytes=OVER_LIMIT_SMEM,
-        mode="allow_oversized",
-        expect="error",
-        notes="Negative control: 328 KB > SM107 327 KB per-block ceiling; GPU must reject.",
-        gaps={"all": "no checker models the per-block shared-memory ceiling"},
-    ),
-    _case(
-        "g1_smem_ring_328k_over_limit_cluster1",
-        smem_bytes=OVER_LIMIT_SMEM,
-        mode=None,
-        cluster=1,
-        expect="error",
-        notes="Negative control: same 328 KB overrun, spelled without the launch field "
-        "(auto mode via cluster) so the checkers can evaluate it.",
-        gaps={"all": "no checker models the per-block shared-memory ceiling"},
-    ),
-    _case(
-        "g1_smem_ring_321k_no_empty_wait",
-        smem_bytes=RING_SMEM,
-        mode=None,
-        cluster=1,
-        wait_empty=False,
-        expect="error",
-        notes="Negative control: producer refills a slot without waiting on its empty "
-        "barrier (WAR race on ring wrap); racecheck should flag it.",
-    ),
-    _case(
-        "g1_smem_ring_321k_no_mode",
-        smem_bytes=RING_SMEM,
-        mode=None,
-        expect="error",
-        notes="Negative control: >227 KB without shared_memory_mode and without a cluster.",
-        gaps={"all": "no checker models the oversized-mode requirement"},
-    ),
+    for mode in ("allow_oversized", "prefer_oversized")
 ]

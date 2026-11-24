@@ -1,9 +1,10 @@
 """Shared contract for the Rubin representative kernels.
 
 Each ``g*_*.py`` module in this folder exposes ``CASES: list[RubinCase]``.
-``../run_checks.py`` runs every case through Synccheck, Racecheck and NumSim
-against the case's independent NumPy reference, and with ``--gpu`` also on a
-live SM107 GPU (VR200), comparing GPU against the reference and NumSim.
+``tools/tests/numsim/rubin_wiki/test_rubin_wiki_kernels.py`` runs every case
+through Synccheck, Racecheck and NumSim against the case's independent NumPy
+reference, and on an SM107 GPU compares the GPU result with the reference and
+with NumSim.
 """
 
 from __future__ import annotations
@@ -34,11 +35,15 @@ class RubinCase:
     inputs: Callable[[], dict[str, Any]]  # fresh host arguments (np arrays / PairedTensorMap)
     outputs: tuple[str, ...]
     reference: Callable[[Mapping[str, Any]], dict[str, np.ndarray]]  # initial inputs -> expected
-    # Absolute/relative tolerance per output; (0, 0) means bit exact.
+    # Absolute/relative tolerance against the reference, per output; outputs not
+    # listed are compared bit exact, and also bit exact between NumSim and GPU.
     tolerance: Mapping[str, tuple[float, float]] = field(default_factory=dict)
+    # Outputs not compared with the reference (checked through another output).
+    skip_reference: tuple[str, ...] = ()
     arch: str = "sm_107a"
-    # Checkers the case is not expected to pass, with the reason (reported, not hidden).
-    known_gaps: Mapping[str, str] = field(default_factory=dict)
-    # Expected checker verdict when the case is a deliberate negative control.
-    expect_verdict: str = "clean"
+    # Expected Synccheck/Racecheck verdict where it is not "clean": a documented
+    # limitation of the checker for this pattern.
+    verdicts: Mapping[str, str] = field(default_factory=dict)
+    # Why the GPU run is expected to fail with the current TIRx release, if it is.
+    gpu_xfail: str = ""
     notes: str = ""
