@@ -12,6 +12,9 @@
     # without the hmz Landlock fence (needed for NumSim on this 5.15 host)
     python ablation/launch.py start --prefix abl3 --cells full nokb --rep 1 --flow open
 
+    # another agent CLI / model
+    python ablation/launch.py start --prefix gabl --rep 1 --flow open --agent codex/gpt-6-astra:max
+
 Each run lives in kda_flow_runs/<name>/; the loop's console output goes to
 kda_flow_runs/<name>/hmz.log and its start/end times to launch.json.
 """
@@ -93,7 +96,7 @@ def _running_sessions() -> set[str]:
     return set(result.stdout.split()) if result.returncode == 0 else set()
 
 
-def _start_one(name: str, duration: str, flow: str) -> str:
+def _start_one(name: str, duration: str, flow: str, agent: str) -> str:
     run_dir = RUNS / name
     if not (run_dir / "PROMPT.md").is_file():
         return f"{name}: not prepared"
@@ -105,7 +108,7 @@ def _start_one(name: str, duration: str, flow: str) -> str:
         # under the banned home directory, so keep it inside the (gitignored) .local/.
         f"cd {shlex.quote(str(run_dir / 'worktree'))} && . .venv/bin/activate && "
         f"export {caches} && mkdir -p {' '.join(CACHE_ENV.values())} && "
-        f"{shlex.quote(str(HMZ))} exec -f {shlex.quote(FLOWS[flow])} -a agent={AGENT} "
+        f"{shlex.quote(str(HMZ))} exec -f {shlex.quote(FLOWS[flow])} -a agent={shlex.quote(agent)} "
         f"-p budget.duration={duration},budget.graceful=false \"$(cat ../PROMPT.md)\" 2>&1 | tee -a ../hmz.log; "
         f"{shlex.quote(sys.executable)} -c \"import json,time,pathlib;"
         f"p=pathlib.Path('../launch.json');d=json.loads(p.read_text());"
@@ -113,7 +116,7 @@ def _start_one(name: str, duration: str, flow: str) -> str:
     )
     (run_dir / "launch.json").write_text(
         json.dumps(
-            {"agent": AGENT, "duration": duration, "flow": flow, "started_at": time.time()},
+            {"agent": agent, "duration": duration, "flow": flow, "started_at": time.time()},
             indent=2,
         )
     )
@@ -129,6 +132,7 @@ def main() -> int:
     parser.add_argument("--cells", nargs="+", default=list(CELLS), choices=list(CELLS))
     parser.add_argument("--rep", type=int, default=None)
     parser.add_argument("--duration", default="P1D", help="ISO-8601 budget, e.g. PT1H, P1D")
+    parser.add_argument("--agent", default=AGENT, help="hmz agent spec, e.g. codex/gpt-6-astra:max")
     parser.add_argument("--jobs", type=int, default=3, help="parallel evolve init processes")
     parser.add_argument(
         "--flow", choices=FLOWS, default="ralph", help="open: ralph loop without the hmz fence"
@@ -147,7 +151,7 @@ def main() -> int:
         print(f"refusing: would exceed {MAX_CONCURRENT} concurrent runs (active: {sorted(active)})")
         return 1
     for *_, name in runs:
-        print(_start_one(name, args.duration, args.flow), flush=True)
+        print(_start_one(name, args.duration, args.flow, args.agent), flush=True)
     return 0
 
 

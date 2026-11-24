@@ -19,13 +19,15 @@ spec: |
     - fixed: one sequence of 8192 tokens (cu_seqlens=None),
     - mixed_varlen: lengths [1300, 547, 2048, 963, 271, 3063], and
     - uniform_varlen: eight sequences of 1024 tokens.
-  Each shape is scored with two input configurations, for 12 cases total:
+  Each shape runs with two input configurations, for 12 cases total:
     - standard: the original random gate inputs, with A_log=log(U(1,16))
       and dt_bias derived from log-uniform dt in [0.001, 0.1];
     - saturated: A_log=log(16), dt_bias=0, and g=3 in every element.
   Both configurations use identical q/k/v, beta, and initial_state inputs.
-  All 12 cases must pass correctness. The score is the geometric mean of
-  their 12 speedups against the live FlashKDA baseline on the same inputs.
+  All 12 cases must pass correctness, but only the six standard cases are
+  timed: the score is the geometric mean of their six speedups against the
+  live FlashKDA baseline on the same inputs. The saturated cases are
+  correctness-only and never enter the score.
 
   Inputs are q/k/v/g bf16[1,T,H,128], raw update logits beta bf16[1,T,H],
   A_log fp32[H], flattened dt_bias fp32[H*128], scalar fp32
@@ -76,7 +78,7 @@ spec: |
   dtype, device and count: a candidate that returns only output fails outright.
   The suite also uses repeated output-poisoning checks.
 
-  Beyond the 12 scored cases the suite gates on correctness-only probes that
+  Beyond the 12 cases (six scored) the suite gates on correctness-only probes that
   are never timed and never enter the geomean. They must all pass:
     - ten stress probes across seven regimes at the operator's numerical edge:
       saturated (every channel at the -5 gate floor, 461.7 bits of decay per
@@ -96,7 +98,7 @@ spec: |
 
   An optimization must therefore be correct for the whole operator, not only
   for realistic gate inputs: a factorisation whose exponents overflow at deep
-  decay fails these probes even when all 12 scored cases pass.
+  decay fails these probes even when all six scored cases pass.
   The adapter fixes this task to all 12 cases plus every probe above.
 
   Implementation language: write the kernels in Triton.

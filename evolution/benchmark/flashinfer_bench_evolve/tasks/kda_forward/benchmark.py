@@ -206,7 +206,7 @@ def default_config() -> BenchConfig:
 
 
 def make_workloads(config: BenchConfig | None = None):
-    """Pair full-sweep shapes with saturated gates; keep the max-shape smoke row.
+    """Pair full-sweep shapes with untimed saturated gates; keep the max-shape smoke row.
 
     A full sweep also carries the correctness-only stress and exact probes, so
     the suite gates on KDA-internal's numerical edge cases as well as its timed
@@ -241,6 +241,10 @@ def make_workloads(config: BenchConfig | None = None):
                         **official[-1],
                         "id": f"{workload['uuid']}-saturated",
                         "gate_config": "saturated",
+                        # Correctness only: at the gate floor the state forgets
+                        # within a few tokens, so a truncated-history shortcut
+                        # would dominate the geomean. Scored rows are standard.
+                        "timed": False,
                     }
                 )
     # The correctness-only probes travel with the suite rather than with a
