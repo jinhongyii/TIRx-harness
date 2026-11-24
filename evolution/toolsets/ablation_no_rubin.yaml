@@ -1,6 +1,5 @@
 name: ablation_no_rubin
-# Rubin ablation: the full kda_flow stack without the Rubin (SM107) section of
-# tirx-wiki. launch.py also drops the section's link from tirx-wiki/SKILL.md.
+# Rubin ablation, without-knowledge cell.
 skills:
   - KernelWiki
   - ncu-report-skill
@@ -9,4 +8,5 @@ skills:
   - tirx-profile-kernel
 banned_paths:
   - tools/tests/**
+  - ablation/**
   - .claude/skills/tirx-wiki/rubin/**

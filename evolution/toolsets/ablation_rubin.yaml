@@ -1,0 +1,11 @@
+name: ablation_rubin
+# Rubin ablation, with-knowledge cell: the full kda_flow stack.
+skills:
+  - KernelWiki
+  - ncu-report-skill
+  - tirx-wiki
+  - tirx-debug-kernel
+  - tirx-profile-kernel
+banned_paths:
+  - tools/tests/**
+  - ablation/**

@@ -13,7 +13,7 @@ CELLS: dict[str, tuple[str, str]] = {
     "cuda": ("_cuda", "ablation_no_tools"),  # 6. CUDA (+ inline PTX), KB
     "triton": ("_triton", "ablation_no_tools"),  # 7. Triton, KB
     # Rubin study (SM107): the full cell with and without skills/tirx-wiki/rubin.
-    "rubin": ("_rubin", "kda_flow"),
+    "rubin": ("_rubin", "ablation_rubin"),
     "norubin": ("_rubin", "ablation_no_rubin"),
 }
 TASKS = ("kda_forward", "mla_dsv4", "msa_prefill", "kda_decode")
