@@ -12,6 +12,9 @@ CELLS: dict[str, tuple[str, str]] = {
     "cutedsl": ("_cutedsl", "ablation_no_tools"),  # 5. CuTeDSL, KB
     "cuda": ("_cuda", "ablation_no_tools"),  # 6. CUDA (+ inline PTX), KB
     "triton": ("_triton", "ablation_no_tools"),  # 7. Triton, KB
+    # Rubin study (SM107): the full cell with and without skills/tirx-wiki/rubin.
+    "rubin": ("_rubin", "kda_flow"),
+    "norubin": ("_rubin", "ablation_no_rubin"),
 }
 TASKS = ("kda_forward", "mla_dsv4", "msa_prefill", "kda_decode")
 SHORT = {"kda_forward": "kda", "mla_dsv4": "mla", "msa_prefill": "msa", "kda_decode": "kdd"}
@@ -33,5 +36,19 @@ def task_for(task: str, cell: str) -> str:
 # directory, which blocked the agent's own session files and $TMPDIR.
 HOME_BANS = tuple(
     str(Path.home() / name)
-    for name in ("KDA-internal", "kda-for-kda-release", "experiments", ".hmz")
+    for name in (
+        "KDA-internal",
+        "kda-for-kda-release",
+        "experiments",
+        ".hmz",
+        # Rubin study: the base checkout is a separate worktree, so the main
+        # checkout (prior runs' solutions) and every place holding Rubin notes,
+        # probes or session transcripts are banned explicitly.
+        "TIRx-harness",
+        "worktrees",
+        ".claude/projects",
+        ".codex",
+        ".cache/claude-code-tmp",
+        "nvdev",
+    )
 )

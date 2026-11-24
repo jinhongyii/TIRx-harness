@@ -70,7 +70,30 @@ def _selected(args) -> list[tuple[str, str, str]]:
     return out
 
 
-def _init_one(task: str, cell: str, name: str) -> str:
+RUBIN_LINK = "- [Rubin (SM107) features](rubin/README.md)"
+
+
+def _drop_rubin_link(worktree: Path) -> None:
+    """Remove the Rubin section's entry from tirx-wiki/SKILL.md (norubin cell).
+
+    The section itself is a banned path, removed by setup; this also removes
+    the pointer to it and folds the edit into the worktree's single commit, so
+    neither the file nor `git diff` mentions it.
+    """
+    skill = worktree / ".claude/skills/tirx-wiki/SKILL.md"
+    lines = skill.read_text().splitlines(keepends=True)
+    kept = [line for line in lines if not line.startswith(RUBIN_LINK)]
+    if len(kept) != len(lines) - 1:
+        raise RuntimeError(f"expected one Rubin link in {skill}")
+    skill.write_text("".join(kept))
+    ident = ["-c", "user.email=kda@local", "-c", "user.name=kda"]
+    subprocess.run(["git", "-C", str(worktree), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(worktree), *ident, "commit", "-q", "--amend", "--no-edit"], check=True
+    )
+
+
+def _init_one(task: str, cell: str, name: str, remote: str) -> str:
     if (RUNS / name).exists():
         return f"{name}: exists, skipped"
     log = REPO / "ablation" / "logs" / f"init-{name}.log"
@@ -78,7 +101,7 @@ def _init_one(task: str, cell: str, name: str) -> str:
     command = [
         "uv", "run", "--package", "tirx-evolution", "evolve", "init",
         "--task", task_for(task, cell), "--toolset", CELLS[cell][1],
-        "--remote", REMOTE, "--name", name,
+        "--remote", remote, "--name", name,
         *[arg for ban in HOME_BANS for arg in ("--ban", ban)],
     ]  # fmt: skip
     with log.open("w") as stream:
@@ -86,6 +109,8 @@ def _init_one(task: str, cell: str, name: str) -> str:
     prompt = RUNS / name / "PROMPT.md"
     if result.returncode == 0 and prompt.is_file():
         prompt.write_text(prompt.read_text().rstrip("\n") + "\n" + TEMP_RULE)
+        if CELLS[cell][1] == "ablation_no_rubin":
+            _drop_rubin_link(RUNS / name / "worktree")
     return f"{name}: init exit {result.returncode} (log {log})"
 
 
@@ -134,6 +159,7 @@ def main() -> int:
     parser.add_argument("--duration", default="P1D", help="ISO-8601 budget, e.g. PT1H, P1D")
     parser.add_argument("--agent", default=AGENT, help="hmz agent spec, e.g. codex/gpt-6-astra:max")
     parser.add_argument("--jobs", type=int, default=3, help="parallel evolve init processes")
+    parser.add_argument("--remote", default=REMOTE, help="kcoral server URL used by evolve init")
     parser.add_argument(
         "--flow", choices=FLOWS, default="ralph", help="open: ralph loop without the hmz fence"
     )
@@ -142,7 +168,7 @@ def main() -> int:
     runs = _selected(args)
     if args.action == "init":
         with ThreadPoolExecutor(args.jobs) as pool:
-            for line in pool.map(lambda r: _init_one(*r), runs):
+            for line in pool.map(lambda r: _init_one(*r, args.remote), runs):
                 print(line, flush=True)
         return 0
 
