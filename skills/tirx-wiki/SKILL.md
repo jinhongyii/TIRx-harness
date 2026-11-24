@@ -68,7 +68,7 @@ invokes this same script while excluding resources banned by the task.
 ## Additional references
 
 - [Optimization manual](optimization/INDEX.md)
-- [Rubin (SM107) features](rubin/README.md): what each new hardware feature optimizes, how to write it in TIRx, runnable checked kernels, [measured instruction costs](rubin/INSTRUCTION_COSTS.md), and [current gaps](rubin/STATUS.md)
+- [Rubin (SM107) features](rubin/README.md): what each new hardware feature optimizes, its measured instruction cost on VR200, how to write it in TIRx, and runnable checked kernels
 - [Reference corpus index](references/INDEX.md)
 - [NVIDIA manuals](references/manuals/INDEX.md)
 - [GPU engineering blogs](references/blogs/INDEX.md)

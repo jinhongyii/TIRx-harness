@@ -44,7 +44,7 @@ def lamport(x: T.Tensor(({N},), "float32"), buf: T.Tensor(({N},), "float32"),
         if lane < {N // 4}:
             for i in T.serial(4):
                 if {canon}:
-                    # TVMScript folds `v + 0.0f` to `v` (I2 in findings/g5.md), so
+                    # TVMScript 0.1.0 folds `v + 0.0f` to `v` (apache/tvm-tirx#255), so
                     # canonicalise -0.0 with an explicit PTX add.
                     T.ptx["add.rn.f32"](vals[i], x[lane * 4 + i] * T.float32({W}), T.float32(0))
                 else:

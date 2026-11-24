@@ -115,7 +115,7 @@ def _handoff_kernel(fence: bool = True, asm_load: bool = True):
     release = f'T.ptx["{ALIAS}"]()' if fence else "T.evaluate(0)"
     # TIRx declares every buffer parameter ``__restrict__``; a plain ``ws[lane]``
     # read is then hoisted out of the round loop by NVVM (PTX loads ws once,
-    # see findings/g5.md). An explicit PTX load (asm volatile) is re-issued.
+    # ld.global.f32 is not re-issued). An explicit PTX load (asm volatile) is re-issued.
     if asm_load:
         read = 'T.ptx["ld.global.f32"](val[0], ws.ptr_to([lane]))\n            acc[0] = acc[0] + val[0]'
     else:
