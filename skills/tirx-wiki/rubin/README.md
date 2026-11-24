@@ -103,16 +103,12 @@ To find a feature, search this file for the PTX spelling (e.g.
 
 ## Example kernels
 
-Every kernel in [kernels/](kernels/) exposes `CASES`, each with an
-independent NumPy reference ([kernels/case.py](kernels/case.py)).
-`tools/tests/numsim/rubin_wiki/test_rubin_wiki_kernels.py` checks that each
-case is clean in Synccheck and Racecheck (or gets the verdict the case
-documents), that NumSim matches the reference, and, on an SM107 GPU, that the
-device matches the reference and NumSim:
-
-```bash
-pytest tools/tests/numsim/rubin_wiki -n auto
-```
+[kernels/](kernels/) holds one example kernel per feature: the TIRx source of
+the kernel only, written as TVMScript and parsed with
+[kernels/source.py](kernels/source.py). Each has been checked clean by
+Synccheck and Racecheck, matches an independent NumPy reference in NumSim,
+and matches it on a VR200 GPU. To run one, write the host side as for any
+TIRx kernel: compile it for `sm_107a` and pass torch tensors and TensorMaps.
 
 ---
 

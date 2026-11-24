@@ -1,5 +1,7 @@
 """Check the example kernels of the Rubin wiki (``skills/tirx-wiki/rubin/kernels``).
 
+The inputs, references and expectations of each kernel live in ``cases/``.
+
 Every case must get its expected Synccheck/Racecheck verdict ("clean" unless
 the case documents a checker limitation) and NumSim must match the case's
 independent NumPy reference. On an SM107 GPU the device result must match the
@@ -8,8 +10,6 @@ reference too, and outputs compared bit exact must match NumSim bit for bit.
 
 import importlib
 import pkgutil
-import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -22,25 +22,19 @@ from tests.numsim.microtests.harness import (
     require_numsim_gpu,
     run_gpu_primfunc,
 )
+from tests.numsim.rubin_wiki import cases
 from tests.numsim.support.execution import with_cuda_arch
 from tirx_harness import numsim, racecheck, synccheck
-
-_RUBIN_WIKI = Path(__file__).resolve().parents[4] / "skills" / "tirx-wiki" / "rubin"
-if str(_RUBIN_WIKI) not in sys.path:
-    sys.path.insert(0, str(_RUBIN_WIKI))
-
-import kernels  # noqa: E402
 
 # The examples use PTX ISA 9.4/9.5 instructions.
 _MIN_NVRTC = (13, 5)
 
 
 def _load_cases():
-    cases = []
-    for info in sorted(pkgutil.iter_modules(kernels.__path__), key=lambda i: i.name):
-        if info.name.startswith("g"):
-            cases.extend(importlib.import_module(f"kernels.{info.name}").CASES)
-    return cases
+    found = []
+    for info in sorted(pkgutil.iter_modules(cases.__path__), key=lambda i: i.name):
+        found.extend(importlib.import_module(f"{cases.__name__}.{info.name}").CASES)
+    return found
 
 
 CASES = _load_cases()

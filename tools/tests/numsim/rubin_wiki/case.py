@@ -1,10 +1,7 @@
-"""Shared contract for the Rubin representative kernels.
+"""Test-case contract for the Rubin wiki example kernels.
 
-Each ``g*_*.py`` module in this folder exposes ``CASES: list[RubinCase]``.
-``tools/tests/numsim/rubin_wiki/test_rubin_wiki_kernels.py`` runs every case
-through Synccheck, Racecheck and NumSim against the case's independent NumPy
-reference, and on an SM107 GPU compares the GPU result with the reference and
-with NumSim.
+Each module in ``cases/`` exposes ``CASES: list[RubinCase]`` for the kernel of
+the same name in ``skills/tirx-wiki/rubin/kernels``.
 """
 
 from __future__ import annotations
@@ -14,14 +11,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
-
-import tvm_tirx
-from tvm_tirx.script import tirx as T
-
-
-def from_source(source: str):
-    """Parse one ``@T.function`` TVMScript source string into a PrimFunc."""
-    return tvm_tirx.script.from_source(source, extra_vars={"T": T})
 
 
 @dataclass(frozen=True)

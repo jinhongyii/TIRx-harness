@@ -16,24 +16,39 @@ The ring wraps several times (NT k-tiles over 10 slots) so the full/empty phase
 parity logic is exercised, not just the first fill.  Values are small integers
 so the fp32 dot products are exact in any summation order (bit-exact reference).
 
-Cases: ``g1_smem_ring_321k_allow_oversized`` and
-``g1_smem_ring_321k_prefer_oversized``, the same kernel with either mode.
+``_ring_kernel(mode)`` takes ``"allow_oversized"`` or ``"prefer_oversized"``.
 """
 
-import numpy as np
 
-from kernels.case import RubinCase, from_source
-from tests.numsim.microtests.harness import PairedTensorMap
+from kernels.source import from_source
 
 GRID = 2  # CTAs; each owns 128 rows
+
+
 ROWS_PER_CTA = 128
+
+
 TILE_K = 64  # fp32 columns per stage -> 128 x 64 x 4 B = 32 KB per stage
+
+
 STAGES = 10  # 320 KB ring: only possible with oversized shared memory
+
+
 NT = 24  # k-tiles per CTA -> 2.4 ring wraps
+
+
 K = NT * TILE_K
+
+
 ROWS = GRID * ROWS_PER_CTA
+
+
 STAGE_BYTES = ROWS_PER_CTA * TILE_K * 4
+
+
 BARRIER_OFFSET = STAGES * STAGE_BYTES
+
+
 RING_SMEM = BARRIER_OFFSET + 1024  # 321 KB = 328704 B (< 327 KB = 334848 B)
 
 
@@ -97,41 +112,3 @@ def oversized_smem_gemv(x_map: T.Ptr(T.TensorMap),
             T.ptx.mbarrier.arrive.shared.b64(T.address_of(empty[s]))
         y[cta * {ROWS_PER_CTA} + tid] = acc[0]
 """)
-
-
-def _inputs():
-    rng = np.random.default_rng(107)
-    x = rng.integers(-4, 5, size=(ROWS, K)).astype(np.float32)
-    return {
-        "x_map": PairedTensorMap(
-            array=x,
-            global_shape=(K, ROWS),
-            global_strides=(K * 4,),
-            box_shape=(TILE_K, ROWS_PER_CTA),
-            element_strides=(1, 1),
-        ),
-        "w": rng.integers(-4, 5, size=K).astype(np.float32),
-        "y": np.full(ROWS, -1, np.float32),
-    }
-
-
-def _reference(inputs):
-    x = inputs["x_map"].array.astype(np.float64)
-    return {"y": (x @ inputs["w"].astype(np.float64)).astype(np.float32)}
-
-
-_FEATURES = ("dynamic smem >227KB", "LaunchConfig.shared_memory_mode", "TMA ring", "mbarrier full/empty")
-
-
-CASES = [
-    RubinCase(
-        name=f"g1_smem_ring_321k_{mode}",
-        group="G1",
-        features=_FEATURES,
-        kernel=lambda mode=mode: _ring_kernel(mode),
-        inputs=_inputs,
-        outputs=("y",),
-        reference=_reference,
-    )
-    for mode in ("allow_oversized", "prefer_oversized")
-]

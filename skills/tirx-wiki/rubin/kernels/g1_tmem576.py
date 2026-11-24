@@ -31,23 +31,45 @@ The launch uses ``cluster=1`` and no explicit ``shared_memory_mode``: the TIRx
 0.1.0 runtime then selects ``allow_oversized`` itself.
 """
 
-import numpy as np
 
-from kernels.case import RubinCase, from_source
-from tests.numsim.microtests.harness import PairedTensorMap
+from kernels.source import from_source
 
 GRID = 2
+
+
 BM, BK = 128, 64
+
+
 N = 576  # TMEM columns used by the fp32 accumulator (> SM100's 512)
+
+
 NCHUNK = 192  # per-MMA N; 3 MMAs cover 576 columns
+
+
 STAGES = 3
+
+
 NT = 4  # k-tiles: the 3-stage ring wraps once
+
+
 K = NT * BK
+
+
 M = GRID * BM
+
+
 A_STAGE = BM * BK * 2  # 16 KB
+
+
 B_STAGE = N * BK * 2  # 72 KB
+
+
 STAGING_BYTES = BM * 64 * 4  # 32 KB epilogue staging
+
+
 BAR_OFF = STAGING_BYTES + STAGES * (A_STAGE + B_STAGE)  # 303104
+
+
 SMEM = BAR_OFF + 128  # 303232 B = 296 KB (> 227 KB)
 
 
@@ -187,70 +209,3 @@ def wide_n_tmem576_gemm(a_map: T.Ptr(T.TensorMap), b_map: T.Ptr(T.TensorMap),
         T.ptx.tcgen05.dealloc.cta_group__1.exclusive.sync.aligned.b32(tmem, {N})
         T.ptx.tcgen05.relinquish_alloc_permit.cta_group__1.sync.aligned()
 """)
-
-
-def _bf16_bits(x: np.ndarray) -> np.ndarray:
-    return (x.astype(np.float32).view(np.uint32) >> 16).astype(np.uint16)
-
-
-def _inputs():
-    rng = np.random.default_rng(576)
-    a = rng.integers(-2, 3, size=(M, K)).astype(np.float32)
-    b = rng.integers(-2, 3, size=(N, K)).astype(np.float32)
-    c = np.full((M, N), -7, np.float32)
-
-    def tmap(array, rows, cols, box, swizzle):
-        return PairedTensorMap(
-            array=array,
-            global_shape=(cols, rows),
-            global_strides=(cols * array.itemsize,),
-            box_shape=box,
-            element_strides=(1, 1),
-            swizzle=swizzle,
-        )
-
-    return {
-        "a_map": tmap(_bf16_bits(a), M, K, (BK, BM), "128B"),
-        "b_map": tmap(_bf16_bits(b), N, K, (BK, NCHUNK), "128B"),
-        "c_map": tmap(c, M, N, (64, BM), None),
-    }
-
-
-def _reference(inputs):
-    def f32(bits):
-        return (bits.astype(np.uint32) << 16).view(np.float32).astype(np.float64)
-
-    a = f32(inputs["a_map"].array)
-    b = f32(inputs["b_map"].array)
-    return {"c_map": (a @ b.T).astype(np.float32)}
-
-
-_FEATURES = (
-    "tcgen05.alloc.exclusive 576 cols",
-    "TMEM columns 512..575",
-    "tcgen05.mma f16 SS",
-    "dynamic smem >227KB (auto mode via cluster=1)",
-    "TMA ring + TMA store epilogue",
-)
-
-CASES = [
-    RubinCase(
-        name="g1_tmem576_wide_n_gemm",
-        group="G1",
-        features=_FEATURES,
-        kernel=_kernel,
-        inputs=_inputs,
-        outputs=("c_map",),
-        reference=_reference,
-    ),
-    RubinCase(
-        name="g1_tmem576_wide_n_gemm_a_above_256k",
-        group="G1",
-        features=_FEATURES + ("SM107 15-bit smem descriptor start (A operand > 256 KB)",),
-        kernel=lambda: _kernel(a_high=True),
-        inputs=_inputs,
-        outputs=("c_map",),
-        reference=_reference,
-        notes="Same kernel; A ring placed above 256 KB.",
-    ),
-]

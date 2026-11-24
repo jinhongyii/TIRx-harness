@@ -10,16 +10,16 @@ mbarrier; once the phase completes it reads the report predicate with
 ``mbarrier.test_wait.parity.phase_type::primary`` and simply re-issues the
 copy until no 16-byte chunk carried the sentinel.
 
-CTA 1 = producer, CTA 0 = consumer (grid 2, both resident). The harness's
-modelling of this cross-CTA data-as-flag protocol is a known limitation; the
-case only records the verdicts.
+CTA 1 = producer, CTA 0 = consumer (grid 2, both resident). Racecheck reports
+this protocol as an error: it orders by data values, which it does not model.
 """
 
-import numpy as np
 
-from kernels.case import RubinCase, from_source
+from kernels.source import from_source
 
 N = 64  # fp32 -> 16 chunks of 16 B
+
+
 W = -1.5
 
 
@@ -73,39 +73,3 @@ def lamport(x: T.Tensor(({N},), "float32"), buf: T.Tensor(({N},), "float32"),
         for j in T.serial({N // 32}):
             out[j * 32 + lane] = smem[j * 32 + lane]
 """)
-
-
-def _inputs():
-    rng = np.random.default_rng(15)
-    x = rng.standard_normal(N).astype(np.float32)
-    x[::5] = 0.0  # 0 * -1.5 = -0.0 = the sentinel: the producer must canonicalise it
-    return {
-        "x": x,
-        "buf": np.full(N, -0.0, np.float32),
-        "out": np.zeros(N, np.float32),
-    }
-
-
-def _reference(inputs):
-    y = (inputs["x"] * np.float32(W) + np.float32(0)).astype(np.float32)
-    return {"out": y}
-
-
-CASES = [
-    RubinCase(
-        name="g5_lamport_validity_report",
-        group="G5",
-        features=(
-            "cp.async.bulk ... .mbarrier::report::validity::per_16bytes::80000000",
-            "mbarrier.init.layout::v1",
-            "mbarrier.test_wait.parity.phase_type::primary (report predicate)",
-            "st.global.b128 producer, -0.0 canonicalised with + 0.0",
-        ),
-        kernel=_kernel,
-        inputs=_inputs,
-        outputs=("out",),
-        reference=_reference,
-        # The protocol orders by data values, which Racecheck does not model.
-        verdicts={"racecheck": "error"},
-    )
-]
