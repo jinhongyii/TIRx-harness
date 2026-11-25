@@ -42,6 +42,17 @@ spec: |
   FlashInfer, PyTorch tensor operators, Triton, CUTE DSL, raw CUDA, or an
   existing solution kernel for production computation.
 
+  Static parameters: routing_bias, gemm1_weights, gemm1_weights_scale,
+  gemm2_weights and gemm2_weights_scale are static weights.
+  setup may copy them once into any layout or memory placement, for example
+  split across the GPU's locality domains, and the timed call may read only
+  that copy; the correctness checks never change these inputs in place.
+  setup may hold at most one extra copy: the GPU memory it adds, measured per
+  process, is capped at 1.1x the static inputs plus twice the other inputs
+  plus 512 MiB of scratch.
+  routing_logits, hidden_states and hidden_states_scale are data:
+  every timed call must read their current values.
+
   Correctness uses rtol=0.3 and an absolute tolerance of 1.0 times the
   reference output's RMS, with elementwise matched_ratio>=0.99. It also
   requires global normalized RMS error < 0.08, unless the maximum absolute

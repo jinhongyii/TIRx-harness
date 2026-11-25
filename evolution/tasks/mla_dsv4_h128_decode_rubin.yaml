@@ -91,6 +91,17 @@ spec: |
   (data['output'],). Do not call FlashInfer, PyTorch tensor operators,
   Triton, CUTE DSL, raw CUDA, or existing solutions for production computation.
 
+  Static parameters: sinks are static weights.
+  setup may copy them once into any layout or memory placement, for example
+  split across the GPU's locality domains, and the timed call may read only
+  that copy; the correctness checks never change these inputs in place.
+  setup may hold at most one extra copy: the GPU memory it adds, measured per
+  process, is capped at 1.1x the static inputs plus twice the other inputs
+  plus 512 MiB of scratch.
+  query, both KV pools, sparse_indices, sparse_topk_lens and the
+  length tensors are data:
+  every timed call must read their current values.
+
   Correctness uses the independent fp32 sparse-attention oracle's bf16
   output. Both outputs are cast to fp32 for PyTorch's additive
   atol+rtol*abs(reference) comparison on every element: bf16 inputs use

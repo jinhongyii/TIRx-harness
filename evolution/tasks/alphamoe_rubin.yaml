@@ -45,6 +45,17 @@ spec: |
   call. Each timed call must redo all data-dependent quantization, expert
   alignment, both projections, activation and accumulation, and overwrite
   output.
+
+  Static parameters: gemm1_weights, gemm1_weights_scale, gemm2_weights and
+  gemm2_weights_scale are static weights.
+  setup may copy them once into any layout or memory placement, for example
+  split across the GPU's locality domains, and the timed call may read only
+  that copy; the correctness checks never change these inputs in place.
+  setup may hold at most one extra copy: the GPU memory it adds, measured per
+  process, is capped at 1.1x the static inputs plus twice the other inputs
+  plus 512 MiB of scratch.
+  hidden_states, topk_ids and topk_weights are data:
+  every timed call must read their current values.
   Do not call FlashInfer, PyTorch tensor operators, Triton, CUTE DSL, raw CUDA,
   or existing solution kernels for production computation.
 

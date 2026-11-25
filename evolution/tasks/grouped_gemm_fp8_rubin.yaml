@@ -23,7 +23,14 @@ spec: |
 
   Setup may compile, allocate scratch, and warm up. Every invocation must
   compute D_g = dequantize(A_g) @ dequantize(B_g)^T for all valid rows
-  using TIRx, reading runtime inputs without modifying them or caching results.
+  using TIRx, without modifying the inputs or caching results.
+
+  Static parameters: B and SFB are static weights. setup may copy them once
+  into any layout or memory placement, for example split across the GPU's
+  locality domains, and the timed call may read only that copy. setup may
+  hold at most one extra copy of them: the GPU memory it adds, measured per
+  process, is capped. A, SFA and grouped_layout are data: every invocation
+  must read their current values.
   Do not use DeepGEMM, PyTorch, Triton, CUTE DSL, or raw CUDA for candidate
   computation. Each group's finite BF16 output must have direct diff < 1e-6
   against live DeepGEMM. Shared poisoning and post-timing checks apply.
