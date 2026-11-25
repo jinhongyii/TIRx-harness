@@ -60,6 +60,10 @@ class BenchConfig:
     check_after_timing: bool = True
     require_repeatable_outputs: bool = False
     check_input_dependence: bool = True
+    # Weights and other parameters are static: the input-dependence check does
+    # not change them, so setup may copy them into any layout or placement, and
+    # setup's GPU memory growth is capped (see run_benchmark's setup_memory_budget).
+    static_weights: bool = False
 
 
 def config_from_env(**task_defaults) -> BenchConfig:
@@ -85,6 +89,7 @@ def config_from_env(**task_defaults) -> BenchConfig:
         check_input_dependence=bool(
             env_int("BENCH_CHECK_INPUT_DEPENDENCE", int(base.check_input_dependence))
         ),
+        static_weights=base.static_weights,
     )
 
 
@@ -820,19 +825,22 @@ def input_dependence_check(
     phase: str,
     seed: int,
     compare_fn=None,
+    static_inputs=(),
 ):
     """Change a prepared candidate's inputs in place and check one more call on the new values.
 
     A result computed before the call (in setup, or cached on an earlier call) no longer matches.
-    Only finite floating-point inputs with more than one element are changed. Returns None when
-    none can be changed or one does not reach the candidate (the prepare step copied it).
+    Only finite floating-point inputs with more than one element are changed, and never the
+    positional inputs listed in ``static_inputs`` (weights and other static parameters). Returns
+    None when none can be changed or one does not reach the candidate (the prepare step copied it).
     """
 
     if correctness_fn is None:
         return None
+    data_args = tuple(arg for index, arg in enumerate(bound_args) if index not in static_inputs)
     inputs = [
         tensor
-        for tensor in _tensors(bound_args)
+        for tensor in _tensors(data_args)
         if tensor.is_floating_point()
         and tensor.numel() > 1
         # FP8 does not implement isfinite on every supported device.
@@ -915,6 +923,72 @@ NUMERIC_ROW_KEYS = (
 )
 
 
+def process_gpu_bytes(device) -> int | None:
+    """GPU memory held by this process on ``device`` (NVML), or None if unavailable."""
+
+    if device.type != "cuda":
+        return None
+    try:
+        import pynvml as nvml
+    except ImportError:
+        try:
+            from cuda.bindings import nvml
+        except ImportError:
+            return None
+    try:
+        torch.cuda.synchronize(device)
+        nvml.nvmlInit()
+        uuid = str(torch.cuda.get_device_properties(device).uuid)
+        handle = nvml.nvmlDeviceGetHandleByUUID(uuid if uuid.startswith("GPU-") else f"GPU-{uuid}")
+        pid = os.getpid()
+        for process in nvml.nvmlDeviceGetComputeRunningProcesses(handle):
+            if process.pid == pid:
+                return int(process.usedGpuMemory)
+    except Exception:
+        return None
+    return None
+
+
+def static_weight_budget(args, static_inputs, *, scratch=512 << 20) -> int:
+    """Setup memory budget: 1.1x the static inputs, 2x the other inputs, plus scratch."""
+
+    static = sum(t.numel() * t.element_size() for i in static_inputs for t in _tensors(args[i]))
+    data = sum(
+        t.numel() * t.element_size()
+        for i, arg in enumerate(args)
+        if i not in static_inputs
+        for t in _tensors(arg)
+    )
+    return int(1.1 * static) + 2 * data + scratch
+
+
+class SetupMemoryError(RuntimeError):
+    pass
+
+
+def prepare_within_budget(prepare_fn, args, budget_fn, device, *, clone=True):
+    """Run the candidate's prepare step (on a clone of ``args`` unless ``clone`` is False)
+    and enforce its GPU memory budget."""
+
+    def run():
+        return prepare_args(args, prepare_fn) if clone else tuple(prepare_fn(*args))
+
+    if budget_fn is None:
+        return run()
+    before = process_gpu_bytes(device)
+    prepared = run()
+    after = process_gpu_bytes(device)
+    if before is not None and after is not None:
+        budget = budget_fn(args)
+        if after - before > budget:
+            raise SetupMemoryError(
+                f"setup grew GPU memory by {(after - before) >> 20} MiB, over its "
+                f"{budget >> 20} MiB budget (static weights may be held at most once, "
+                "in any layout or placement)"
+            )
+    return prepared
+
+
 def run_benchmark(
     *,
     name: str,
@@ -942,7 +1016,15 @@ def run_benchmark(
     check_after_timing: bool | None = None,
     require_repeatable_outputs: bool | None = None,
     check_input_dependence: bool | None = None,
+    static_inputs=(),
+    setup_memory_budget=None,
 ):
+    """Time a candidate against a baseline on every workload, behind the correctness gates.
+
+    ``static_inputs`` lists positional inputs (weights, parameters) that the input-dependence
+    check leaves unchanged. ``setup_memory_budget(args) -> bytes`` caps the GPU memory the
+    candidate's prepare step may add.
+    """
     if correctness_runs is None:
         correctness_runs = DEFAULT_CORRECTNESS_RUNS
     if check_after_timing is None:
@@ -999,7 +1081,10 @@ def run_benchmark(
         for trial_idx in range(1, trials + 1):
             try:
                 args = tuple(make_inputs(entry, device))
-                candidate = KernelRun(candidate_fn, prepare_args(args, candidate_prepare_fn))
+                candidate = KernelRun(
+                    candidate_fn,
+                    prepare_within_budget(candidate_prepare_fn, args, setup_memory_budget, device),
+                )
                 correctness_fn = baseline_fn if reference_fn is None else reference_fn
                 correctness_prepare = (
                     baseline_prepare_fn if reference_fn is None else reference_prepare_fn
@@ -1058,7 +1143,13 @@ def run_benchmark(
                     candidate_fn,
                     timing_bound
                     if candidate_prepare_fn is None
-                    else tuple(candidate_prepare_fn(*timing_bound)),
+                    else prepare_within_budget(
+                        candidate_prepare_fn,
+                        timing_bound,
+                        setup_memory_budget,
+                        device,
+                        clone=False,
+                    ),
                 )
                 timing_baseline_args = prepare_args(timing_args, baseline_prepare_fn)
                 timing_base_fn = baseline_fn if timing_baseline_fn is None else timing_baseline_fn
@@ -1158,6 +1249,7 @@ def run_benchmark(
                     phase=f"input-dependence trial {trial_idx}",
                     seed=trial_idx,
                     compare_fn=compare_fn,
+                    static_inputs=static_inputs,
                 )
                 if dependence is None:
                     if trial_idx == 1 and correctness_fn is not None:

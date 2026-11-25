@@ -15,9 +15,13 @@ from ...benchmark_common import (
     load_task_reference,
     load_task_workloads,
     run_benchmark,
+    static_weight_budget,
 )
 
 TASK_NAME = "mla_dsv4"
+# Positional inputs that are static parameters under config.static_weights:
+# the input-dependence check leaves them unchanged and setup may re-place them.
+STATIC_INPUTS = (8,)  # sinks
 
 # PR #4573: test_trtllm_gen_sparse_mla_dsv4.py::_assert_close.
 ATOL = 8e-4
@@ -325,6 +329,10 @@ def run_suite(
                 correctness_runs=cfg.correctness_runs,
                 check_after_timing=cfg.check_after_timing,
                 require_repeatable_outputs=cfg.require_repeatable_outputs,
+                static_inputs=STATIC_INPUTS if cfg.static_weights else (),
+                setup_memory_budget=(lambda args: static_weight_budget(args, STATIC_INPUTS))
+                if cfg.static_weights
+                else None,
             )
         )
     return rows

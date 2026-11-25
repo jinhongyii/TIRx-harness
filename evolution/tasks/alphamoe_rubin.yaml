@@ -1,6 +1,6 @@
 name: alphamoe_rubin
 # Rubin study: scored on a VR200 (sm_107a) kcoral server.
-workload_dir: candidates/alphamoe
+workload_dir: candidates/alphamoe_static
 kernel_authoring: TIRx-lite
 sota_baseline:
   name: trtllm_fp8_block_scale_routed_moe

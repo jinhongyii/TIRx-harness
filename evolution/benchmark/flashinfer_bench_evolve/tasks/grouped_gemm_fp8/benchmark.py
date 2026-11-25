@@ -13,6 +13,24 @@ from ...benchmark_common import (
 from . import baseline
 
 TASK_NAME = "grouped_gemm_fp8"
+
+
+def setup_memory_budget(args) -> int:
+    """GPU memory the prepare step may add under config.static_weights.
+
+    Prepare builds every tensor itself, so the budget covers them once, plus one more copy
+    of the static B operand and its scales (2.1x in all) and twice the other data as
+    scratch. M is bounded generously by 1.25x the expected rows per group.
+    """
+
+    config = args[0]
+    groups, n, k = config["num_groups"], config["N"], config["K"]
+    m = int(1.25 * groups * config["expected_m_per_group"])
+    static = groups * n * k + groups * n * (k // 128) * 4  # B fp8 + 1x128 scales (upper bound)
+    data = m * k + m * (k // 128) * 4 + m * n * 2  # A fp8 + scales + bf16 D
+    return int(2.1 * static) + 3 * data + (512 << 20)
+
+
 DIFF_THRESHOLD = 1e-6
 
 
@@ -101,4 +119,5 @@ def run_suite(config=None, candidate_fn=None, workloads=None, candidate_prepare_
         correctness_runs=cfg.correctness_runs,
         check_after_timing=cfg.check_after_timing,
         require_repeatable_outputs=cfg.require_repeatable_outputs,
+        setup_memory_budget=setup_memory_budget if cfg.static_weights else None,
     )

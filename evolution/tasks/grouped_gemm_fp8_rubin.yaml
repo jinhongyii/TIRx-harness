@@ -1,6 +1,6 @@
 name: grouped_gemm_fp8_rubin
 # Rubin study: scored on a VR200 (sm_107a) kcoral server.
-workload_dir: candidates/grouped_gemm/fp8
+workload_dir: candidates/grouped_gemm/fp8_static
 kernel_authoring: TIRx-lite
 sota_baseline:
   name: deepgemm_m_grouped_fp8_gemm_nt_contiguous

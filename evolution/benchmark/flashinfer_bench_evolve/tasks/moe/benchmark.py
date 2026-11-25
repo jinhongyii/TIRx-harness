@@ -16,9 +16,13 @@ from ...benchmark_common import (
     normalize_outputs,
     rand_tensor,
     run_benchmark,
+    static_weight_budget,
 )
 
 TASK_NAME = "moe"
+# Positional inputs that are static parameters under config.static_weights:
+# the input-dependence check leaves them unchanged and setup may re-place them.
+STATIC_INPUTS = (1, 4, 5, 6, 7)  # routing_bias, gemm1/gemm2 weights and scales
 
 # Calibrated against the trtllm reference on SM107 (T=1..32768): an exact
 # fp32 implementation, or one that quantizes the SwiGLU output to FP8, differs
@@ -264,6 +268,10 @@ def run_suite(
         correctness_runs=cfg.correctness_runs,
         check_after_timing=cfg.check_after_timing,
         require_repeatable_outputs=cfg.require_repeatable_outputs,
+        static_inputs=STATIC_INPUTS if cfg.static_weights else (),
+        setup_memory_budget=(lambda args: static_weight_budget(args, STATIC_INPUTS))
+        if cfg.static_weights
+        else None,
     )
 
 

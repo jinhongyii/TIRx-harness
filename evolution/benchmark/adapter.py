@@ -44,6 +44,7 @@ BENCH_REPO_ROOT = Path(__file__).resolve().parent
 # 'subset:<name>' keeps the rows that WORKLOAD_SUBSETS[<name>] accepts.
 PACKAGED = {
     "alphamoe": ("alphamoe", 3, 30, "all"),
+    "alphamoe_static": ("alphamoe", 3, 30, "all"),
     "alphamoe_m128_e512_topk10_k2048_i128_fp8": ("alphamoe", 3, 30, "pinned"),
     "dsa": ("dsa_attention", 10, 50, "all"),
     "flash_attention": ("fa4_forward", 10, 30, "all"),
@@ -52,6 +53,7 @@ PACKAGED = {
     "gdn/decode": ("gdn_decode", 10, 50, "all"),
     "gdn/prefill": ("gdn_prefill", 10, 50, "all"),
     "grouped_gemm/fp8": ("grouped_gemm_fp8", 3, 30, "all"),
+    "grouped_gemm/fp8_static": ("grouped_gemm_fp8", 3, 30, "all"),
     "kda/decode": ("kda_decode", 3, 50, "all"),
     "kda/decode_b128_t1_h16_hv32_d128_bf16": ("kda_decode", 3, 50, "pinned"),
     "kda/forward": ("kda_forward", 3, 30, "all"),
@@ -100,6 +102,29 @@ PINNED_WORKLOAD_UUIDS = {
     "qwen38_expand": "S6",
     "vsa": "vsa-pooled-blk128-s80000-h8-topk156",
 }
+
+
+# Workloads whose weights and other parameters are static (config.static_weights):
+# the input-dependence check leaves them unchanged, setup may copy them into any
+# layout or memory placement, and setup's GPU memory growth is capped.
+STATIC_WEIGHT_WORKLOADS = frozenset(
+    {
+        "moe_decode",
+        "moe_prefill",
+        "alphamoe_static",
+        "grouped_gemm/fp8_static",
+        "mla_dsv4_h128_decode",
+        "mla_dsv4_h128_prefill",
+    }
+)
+
+
+def _static_weights(workload_dir: Path) -> bool:
+    try:
+        key = Path(workload_dir).resolve().relative_to(CANDIDATES_ROOT).as_posix()
+    except ValueError:
+        key = Path(workload_dir).as_posix().split("candidates/")[-1]
+    return key in STATIC_WEIGHT_WORKLOADS
 
 
 # Row filters for 'subset:<name>' shape modes. Each keeps a fixed set of the
@@ -240,6 +265,7 @@ def run_version(
         warmup=warmup,
         iters=repeat,
         shape_mode=shape_mode,
+        static_weights=_static_weights(workload_dir),
     )
     workloads = select_workloads(bench, config)
     if version == "baseline":
@@ -290,6 +316,7 @@ def plan(task_name: str, workload_dir: Path, version, *, warmup: int, repeat: in
         "warmup": warmup,
         "iters": repeat,
         "shape_mode": shape_mode,
+        "static_weights": _static_weights(workload_dir),
         "device": "cuda:0",  # one benchmark occupies one GPU
     }
     workloads = select_workloads(bench, replace(bench.default_config(), **overrides))
