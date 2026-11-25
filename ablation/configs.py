@@ -22,10 +22,10 @@ TASKS = (
     "msa_prefill",
     "kda_decode",
     # Rubin study tasks; only the rubin/norubin cells (suffix "_rubin") exist for them.
-    # moe_prefill_rubin and alphamoe_rubin specs stay in evolution/tasks but are not run:
-    # grouped_gemm_fp8 and moe_decode cover the same regimes.
+    # grouped_gemm_fp8_rubin and alphamoe_rubin specs stay in evolution/tasks but are not
+    # run: moe_prefill and moe_decode cover the same regimes, plus the ragged token gather.
     "moe_decode",
-    "grouped_gemm_fp8",
+    "moe_prefill",
     "mla_dsv4_h128_decode",
     "mla_dsv4_h128_prefill",
 )
@@ -35,7 +35,7 @@ SHORT = {
     "msa_prefill": "msa",
     "kda_decode": "kdd",
     "moe_decode": "moed",
-    "grouped_gemm_fp8": "gg8",
+    "moe_prefill": "moep",
     "mla_dsv4_h128_decode": "mlad",
     "mla_dsv4_h128_prefill": "mlap",
 }
