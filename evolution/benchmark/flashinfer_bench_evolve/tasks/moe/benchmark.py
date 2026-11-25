@@ -20,13 +20,21 @@ from ...benchmark_common import (
 
 TASK_NAME = "moe"
 
-ATOL = 1.0
+# Calibrated against the trtllm reference on SM107 (T=1..32768): an exact
+# fp32 implementation, or one that quantizes the SwiGLU output to FP8, differs
+# from trtllm (which quantizes that intermediate to FP8 itself) by a global
+# normalized RMS of 0.044-0.052 and at most 0.062 on any token, apart from a
+# rare token whose routing ties break differently. Shortcuts that save work
+# land above the limits: an FP4 intermediate at 0.10 globally, skipping the
+# K blocks whose hidden scale is below 0.015 at 0.085, below 0.02 at 0.13.
+# The output RMS is about 0.04, so ATOL is relative to it.
+ATOL = 1.0  # times the reference output's RMS
 RTOL = 0.3
-REQUIRED_MATCHED_RATIO = 0.9
-# Reject zeroed and rescaled outputs even when they fit within ATOL.
-REQUIRED_RMS_ERROR_RATIOS = (0.2,)
-# Allow rare reference/baseline outliers in large workloads while
-# rejecting missing contributions that affect only a few tokens.
+REQUIRED_MATCHED_RATIO = 0.99
+REQUIRED_RMS_ERROR_RATIOS = (0.08,)
+TOKEN_RMS_ERROR_RATIO = 0.1
+# Allow rare reference/baseline outliers in large workloads (routing ties)
+# while rejecting missing contributions that affect only a few tokens.
 REQUIRED_TOKEN_MATCHED_RATIO = 0.9999
 
 HIDDEN_SIZE = 7168
@@ -187,7 +195,13 @@ def compare_moe_outputs(
 ):
     """Apply global and per-token normalized RMS checks to the MoE output."""
     result = compare_outputs(
-        candidate, baseline, atol, rtol, required_matched_ratio, required_rms_error_ratios
+        candidate,
+        baseline,
+        atol,
+        rtol,
+        required_matched_ratio,
+        required_rms_error_ratios,
+        scale_atol_by_rms=True,
     )
     if not result[0]:
         return result
@@ -198,7 +212,7 @@ def compare_moe_outputs(
         return result
     error = output - reference
     token_rms = error.square().mean(dim=-1).sqrt() / (reference.square().mean(dim=-1).sqrt() + 1e-8)
-    bad_tokens = (token_rms >= required_rms_error_ratios[0]) & (error.abs().amax(dim=-1) > 1e-6)
+    bad_tokens = (token_rms >= TOKEN_RMS_ERROR_RATIO) & (error.abs().amax(dim=-1) > 1e-6)
     bad_count = int(bad_tokens.sum().item())
     token_matched = 1.0 - bad_count / bad_tokens.numel()
     if token_matched < REQUIRED_TOKEN_MATCHED_RATIO:

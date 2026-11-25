@@ -9,7 +9,6 @@ import torch
 from evolution.benchmark import adapter
 
 bench = adapter.import_benchmark("moe")
-from flashinfer_bench_evolve.benchmark_common import compare_outputs  # noqa: E402
 
 
 @pytest.fixture
@@ -22,14 +21,6 @@ def cpu_suite(monkeypatch):
 
     def run(reference, transform):
         monkeypatch.setattr(bench, "make_inputs", lambda entry, device: [reference.clone()])
-        legacy = compare_outputs(
-            transform(reference.clone()),
-            reference,
-            bench.ATOL,
-            bench.RTOL,
-            bench.REQUIRED_MATCHED_RATIO,
-        )
-        assert legacy[0] and legacy[4] == 1.0
         rows = bench.run_suite(
             config=bench.BenchConfig(
                 device="cpu",
@@ -56,20 +47,20 @@ def cpu_suite(monkeypatch):
 
 @pytest.mark.parametrize(
     ("scale", "passed"),
-    [(0.0, False), (0.1, False), (0.5, False), (1.0, True), (1.01, True)],
-    ids=["zero", "tenth", "half", "exact", "small-perturbation"],
+    [(0.0, False), (0.5, False), (0.9, False), (0.95, True), (1.0, True), (1.01, True)],
+    ids=["zero", "half", "ten-percent", "five-percent", "exact", "small-perturbation"],
 )
 def test_low_amplitude_output(cpu_suite, scale, passed):
-    reference = torch.linspace(-0.25, 0.25, 128, dtype=torch.bfloat16).reshape(4, 32)
+    # The output RMS of the real workloads is about 0.04: the limits must
+    # follow the output's own scale, not an absolute tolerance.
+    reference = torch.linspace(-0.05, 0.05, 128, dtype=torch.bfloat16).reshape(4, 32)
     row = cpu_suite(reference, lambda output: output * scale)
     assert row["passed"] is passed
-    assert row["matched"] == 1.0
     assert row["max_rms_ratio"] == pytest.approx(abs(1.0 - scale), abs=0.003)
     if passed:
         assert row["correctness_checks"] == 3
     else:
         assert row["verdict"] == "FAIL"
-        assert "output 0 normalized RMS ratio" in row["note"]
 
 
 def test_genuine_zero_reference(cpu_suite):
@@ -84,7 +75,7 @@ def test_genuine_zero_reference(cpu_suite):
 def test_sparse_missing_contribution(cpu_suite, affected_tokens):
     # Even one missing token must fail when the workload is small enough that
     # allowing it would exceed the token mismatch budget.
-    reference = torch.full((100, 32), 0.125, dtype=torch.bfloat16)
+    reference = torch.full((1000, 32), 0.125, dtype=torch.bfloat16)
 
     def omit_contribution(output):
         result = output.clone()
@@ -93,7 +84,7 @@ def test_sparse_missing_contribution(cpu_suite, affected_tokens):
 
     row = cpu_suite(reference, omit_contribution)
     assert not row["passed"]
-    assert row["max_rms_ratio"] == pytest.approx((affected_tokens / 100) ** 0.5)
+    assert row["max_rms_ratio"] == pytest.approx((affected_tokens / 1000) ** 0.5)
     assert row["matched"] == 1.0
     if affected_tokens == 1:
         assert "per-token normalized RMS matched ratio" in row["note"]
@@ -112,5 +103,23 @@ def test_rare_token_outlier_budget(cpu_suite, tokens, outliers, passed):
 
     row = cpu_suite(reference, token_outliers)
     assert row["passed"] is passed
+    if not passed:
+        assert "per-token normalized RMS matched ratio" in row["note"]
+
+
+@pytest.mark.parametrize(("token_error", "passed"), [(0.09, True), (0.11, False)])
+def test_single_token_error_limit(cpu_suite, token_error, passed):
+    # One token off by more than the per-token limit fails even though the
+    # global error stays far below the global limit.
+    reference = torch.full((100, 32), 0.125, dtype=torch.bfloat16)
+
+    def perturb_one_token(output):
+        result = output.float()
+        result[0] *= 1.0 - token_error
+        return result.to(output.dtype)
+
+    row = cpu_suite(reference, perturb_one_token)
+    assert row["passed"] is passed
+    assert row["max_rms_ratio"] < bench.REQUIRED_RMS_ERROR_RATIOS[0]
     if not passed:
         assert "per-token normalized RMS matched ratio" in row["note"]
