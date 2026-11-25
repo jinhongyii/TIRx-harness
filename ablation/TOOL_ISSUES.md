@@ -138,3 +138,89 @@ Status legend: **open**, **fixed** (with commit), **worked around**.
 - NumSim needs a static grid; kernels with a dynamic grid had to be copied into a
   static-grid variant before simulation (`abl3-kda-full-r3`, 2026-11-18 21:07, which
   saved this as a memory note because it "cost time to rediscover").
+
+## 9. Rubin study (VR200 kcoral :9001) — NCU unusable, open
+
+Seen by all four `rabl-kda-*` runs within the first two hours (2026-11-25):
+- Under `kcoral_ncu.py`, TIRx compiles for `sm_107` instead of `sm_107a` (NVRTC
+  rejects the `a` target, so tcgen05 code fails), even for a trivial kernel
+  (`rubin-r2`, `norubin-r1`). Likely the same environment-injection problem as the
+  fixed NVRTC issue in section 6, now on the VR200 worker image.
+- When the kernel is prebuilt, NCU sees the launch as grid (0,0,0) and replay fails
+  (`rubin-r1`), or the capture hangs/kills the process and every metric is NaN
+  (`norubin-r2`).
+- Agents fell back to clock64/register phase timers and SASS inspection.
+- Cause of the NCU compile failure (agent reports `bugs/ncu-sm107a-nvrtc-arch`,
+  `rubin-r2`): inside the NCU wrapper NVRTC fails with `invalid value for
+  --gpu-architecture`; forcing nvcc loses the `a` suffix (`Feature '.cta_group::1'
+  not supported on .target 'sm_107'`). Outside NCU the same script compiles, and the
+  worker's NVRTC 13.5 lists sm_107. Most likely the NCU-injected library path makes
+  TIRx load the pip `nvidia-cuda-nvrtc` 13.2.78 (no sm_107 support) instead of 13.5:
+  the reverse of the section 6 problem.
+- **IKET is broken on the VR200 worker too** (all four runs, `bugs/iket-sm107*`): the
+  tracker aborts before the kernel runs with `LoadExtraInCtx FAILED =>
+  getPreloadingModuleData failed for sm107 (err=2)`, even for a plain host-to-device
+  copy. The worker has `nvidia-cutlass-dsl` 4.7.0; IKET on sm_107 needs >= 4.8 (found
+  during the Rubin microbenchmarks). So neither IKET nor NCU works on :9001; agents
+  profile with clock64 phase timers and SASS only.
+
+## 10. Rubin rerun (`rabl2`, after the 2026-11-25 worker fix) — NCU fails above 48 KB dynamic smem, open
+
+- After the NVRTC and cutlass-dsl fix, NCU compiles and profiles small TIRx kernels, and
+  IKET works (all four runs use it). But `rabl2-kda-rubin-r1` (2026-11-25 ~06:00) found
+  that any TIRx kernel with more than 48 KB of dynamic shared memory fails under
+  `kcoral_ncu.py` with `==ERROR== LaunchFailed` (all metrics NaN, `# Launches 0`); with
+  `--replay-mode application` the launch itself fails. 16 KB works; 64 KB fails.
+  Self-contained repro: `rabl2-kda-rubin-r1/worktree/bugs/ncu-tirx-dynsmem-launchfailed/`.
+- Likely cause [VERIFY]: the TIRx runtime's opt-in of the >48 KB dynamic smem attribute
+  (`cudaFuncAttributeMaxDynamicSharedMemorySize`) is not applied on NCU's launch path.
+  Every KDA kernel uses 85-210 KB, so NCU is still unusable for the real kernels.
+- Confirmed independently by `rabl2-kda-norubin-r2` (`bugs/ncu-tirx-launchfailed`): the
+  application's first launch is correct; NCU's second replay pass fails (`No shaders
+  found in pre-pass`, `Failed launching for SW Counters::0`), even with hardware-only
+  sections.
+- A second trigger, found by `rabl2-kda-rubin-r2` (`bugs/ncu-tcgen05-launchfailed`, its
+  `tc_test.py 0 0` uses no large smem): any kernel using `tcgen05.alloc/mma/ld` also fails
+  under kernel replay (`LaunchFailed` after 2 passes); under application replay pass 1
+  produces wrong output (the MMA result is all zeros) and pass 2 fails. `mma.sync`
+  kernels and PyTorch kernels profile fine. So NCU cannot profile any tcgen05 kernel on
+  :9001, independently of the smem size.
+
+## 11. Synccheck/Racecheck false positive: DSMEM bulk-push destination resolved to offset 0 — open
+
+- Found by `rabl2-kda-norubin-r1` (2026-11-25 ~10:00 UTC), report and CPU-only repro in
+  `kda_flow_runs/rabl2-kda-norubin-r1/worktree/bugs/checkers-dsmem-push-alias-offset/`.
+- 2-CTA cluster KDA kernel: rank 1 pushes an 18432-byte workspace into rank 0's `Lf` with
+  `cp.async.bulk.shared::cluster.shared::cta` to `mapa(cvta(&Lf[0]), peer)`. `Lf` is a
+  `decl_tensor` fp32 alias of a swizzled bf16 tile at smem offset 5120, but both checkers
+  treat the push destination as offset 0: racecheck reports a `data_race` against a read at
+  `[0, 4)`, synccheck reports `oob ... raw shared address 4 exceeds allocation`.
+- Kernel is correct: compute-sanitizer memcheck/synccheck/racecheck report 0 errors on GPU and
+  the full suite passes 24/24. A minimal kernel with the same alias-as-push-destination
+  pattern is clean, so the trigger needs more of the real structure (warp-specialized roles
+  with setmaxnreg, push inside a runtime loop, several aliases).
+- Also REVIEW (benign): uninitialized read of the 8 padding floats per 72-float row of the
+  pushed workspace, never consumed.
+
+## 12. Racecheck flags the release/acquire flag itself as a data race — confirmed, possibly by design
+
+- Found by `rabl2-kda-norubin-r1` (2026-11-25 ~12:00 UTC), repro in
+  `kda_flow_runs/rabl2-kda-norubin-r1/worktree/bugs/racecheck-strong-flag-false-positive/`
+  (CPU only; I re-ran it: `repro.py` -> error, `repro_atomic_clean.py` -> clean).
+- Producer `st.release.gpu.global.u64 flag, 1`; consumer spins on `ld.acquire.gpu.global.u64`
+  and then reads the data. Racecheck reports `data_race ... on allocation#1:[0, 8)`, i.e. on the
+  flag, while correctly not reporting the guarded data. Under the PTX memory model these are
+  morally strong accesses (same location, same scope, release/acquire) and cannot race.
+  Synccheck is clean and the GPU output is correct.
+- Racecheck's own hint points to `wait_until` for hand-written spin waits, so this may be an
+  intended restriction; but the finding is labelled `data_race`, which is wrong per PTX.
+  Workaround the agent used: atomic RMWs (`red.release.gpu.add` / `atom.acquire.gpu.or ..., 0`),
+  which racecheck accepts. Canonical kernels use the plain pattern (AlphaMoE `xflag_g`).
+- **Workaround found** (section 10): `rabl2-kda-rubin-r1` (2026-11-25 ~13:00 UTC) profiles its
+  tcgen05 / >48 KB smem KDA kernels with `kcoral_ncu.py ... --replay-mode app-range` (with
+  `cuProfilerStart/Stop` around the launch), getting SchedulerStats/WarpStateStats and
+  per-instruction counts. Plain `range` replay fails because it rejects TIRx's per-launch
+  `cuTensorMapEncodeTiled`; kernel replay still fails as described. The other three runs
+  have not discovered this and rely on IKET + SASS.
+- kcoral: a `--send` directory that contains a large earlier report (238 MB) makes the
+  request fail with HTTP 413; the client gives no hint to drop it (`rabl2-kda-rubin-r1`).

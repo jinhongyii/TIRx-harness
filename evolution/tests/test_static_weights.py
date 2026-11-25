@@ -95,10 +95,18 @@ def test_budget_counts_static_once_and_data_twice():
     assert static_weight_budget((data, weight), (1,), scratch=0) == 1100 + 80
 
 
-@pytest.mark.parametrize(("growth", "passes"), [(1000, True), (5000, False)])
-def test_setup_memory_budget(monkeypatch, growth, passes):
-    readings = iter([0, growth])
-    monkeypatch.setattr(benchmark_common, "process_gpu_bytes", lambda device: next(readings))
+@pytest.mark.parametrize(
+    ("before", "after", "passes"),
+    [
+        ((0, 0, 0), (1000, 0, 0), True),  # tensors within the budget
+        ((0, 4096, 0), (3000, 4096, 0), False),  # served from torch's cache: NVML sees nothing
+        ((0, 0, 0), (0, 0, 3000), False),  # memory taken outside the torch allocator
+        ((0, 0, None), (1500, 2048, None), True),  # no NVML: tensors are still counted
+    ],
+)
+def test_setup_memory_budget(monkeypatch, before, after, passes):
+    readings = iter([before, after])
+    monkeypatch.setattr(benchmark_common, "setup_memory_reading", lambda device: next(readings))
     run = lambda: prepare_within_budget(  # noqa: E731
         lambda x: (x,), (torch.ones(2),), lambda args: 2000, torch.device("cpu")
     )

@@ -949,7 +949,7 @@ def process_gpu_bytes(device) -> int | None:
     return None
 
 
-def static_weight_budget(args, static_inputs, *, scratch=512 << 20) -> int:
+def static_weight_budget(args, static_inputs, *, scratch=64 << 20) -> int:
     """Setup memory budget: 1.1x the static inputs, 2x the other inputs, plus scratch."""
 
     static = sum(t.numel() * t.element_size() for i in static_inputs for t in _tensors(args[i]))
@@ -966,26 +966,51 @@ class SetupMemoryError(RuntimeError):
     pass
 
 
+def setup_memory_reading(device):
+    """``(torch allocated, torch reserved, process total)`` bytes on ``device``.
+
+    The process total (NVML) is None when NVML cannot report it.
+    """
+
+    torch.cuda.synchronize(device)
+    return (
+        torch.cuda.memory_allocated(device),
+        torch.cuda.memory_reserved(device),
+        process_gpu_bytes(device),
+    )
+
+
+def setup_memory_growth(before, after) -> int:
+    """GPU memory setup kept: live torch tensors it added, plus memory taken from
+    the driver outside the torch allocator (cuMemCreate, cudaMalloc in extensions).
+
+    Torch's caching allocator serves new tensors from blocks freed earlier, so
+    the process total alone misses them; the allocated-bytes delta counts them.
+    """
+
+    growth = after[0] - before[0]
+    if before[2] is not None and after[2] is not None:
+        growth += max(0, (after[2] - before[2]) - (after[1] - before[1]))
+    return growth
+
+
 def prepare_within_budget(prepare_fn, args, budget_fn, device, *, clone=True):
     """Run the candidate's prepare step (on a clone of ``args`` unless ``clone`` is False)
     and enforce its GPU memory budget."""
 
-    def run():
-        return prepare_args(args, prepare_fn) if clone else tuple(prepare_fn(*args))
-
     if budget_fn is None:
-        return run()
-    before = process_gpu_bytes(device)
-    prepared = run()
-    after = process_gpu_bytes(device)
-    if before is not None and after is not None:
-        budget = budget_fn(args)
-        if after - before > budget:
-            raise SetupMemoryError(
-                f"setup grew GPU memory by {(after - before) >> 20} MiB, over its "
-                f"{budget >> 20} MiB budget (static weights may be held at most once, "
-                "in any layout or placement)"
-            )
+        return prepare_args(args, prepare_fn) if clone else tuple(prepare_fn(*args))
+    bound = clone_args(args) if clone else args
+    before = setup_memory_reading(device)
+    prepared = tuple(prepare_fn(*bound))
+    growth = setup_memory_growth(before, setup_memory_reading(device))
+    budget = budget_fn(args)
+    if growth > budget:
+        raise SetupMemoryError(
+            f"setup grew GPU memory by {growth >> 20} MiB, over its "
+            f"{budget >> 20} MiB budget (static weights may be held at most once, "
+            "in any layout or placement)"
+        )
     return prepared
 
 

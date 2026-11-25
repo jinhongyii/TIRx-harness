@@ -28,7 +28,7 @@ def setup_memory_budget(args) -> int:
     m = int(1.25 * groups * config["expected_m_per_group"])
     static = groups * n * k + groups * n * (k // 128) * 4  # B fp8 + 1x128 scales (upper bound)
     data = m * k + m * (k // 128) * 4 + m * n * 2  # A fp8 + scales + bf16 D
-    return int(2.1 * static) + 3 * data + (512 << 20)
+    return int(2.1 * static) + 3 * data + (64 << 20)
 
 
 DIFF_THRESHOLD = 1e-6

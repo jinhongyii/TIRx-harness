@@ -49,7 +49,7 @@ spec: |
   that copy; the correctness checks never change these inputs in place.
   setup may hold at most one extra copy: the GPU memory it adds, measured per
   process, is capped at 1.1x the static inputs plus twice the other inputs
-  plus 512 MiB of scratch.
+  plus 64 MiB of scratch.
   routing_logits, hidden_states and hidden_states_scale are data:
   every timed call must read their current values.
 
