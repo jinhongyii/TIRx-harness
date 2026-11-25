@@ -16,8 +16,31 @@ CELLS: dict[str, tuple[str, str]] = {
     "rubin": ("_rubin", "ablation_rubin"),
     "norubin": ("_rubin", "ablation_no_rubin"),
 }
-TASKS = ("kda_forward", "mla_dsv4", "msa_prefill", "kda_decode")
-SHORT = {"kda_forward": "kda", "mla_dsv4": "mla", "msa_prefill": "msa", "kda_decode": "kdd"}
+TASKS = (
+    "kda_forward",
+    "mla_dsv4",
+    "msa_prefill",
+    "kda_decode",
+    # Rubin study tasks; only the rubin/norubin cells (suffix "_rubin") exist for them.
+    "moe_decode",
+    "moe_prefill",
+    "grouped_gemm_fp8",
+    "mla_dsv4_h128_decode",
+    "mla_dsv4_h128_prefill",
+    "alphamoe",
+)
+SHORT = {
+    "kda_forward": "kda",
+    "mla_dsv4": "mla",
+    "msa_prefill": "msa",
+    "kda_decode": "kdd",
+    "moe_decode": "moed",
+    "moe_prefill": "moep",
+    "grouped_gemm_fp8": "gg8",
+    "mla_dsv4_h128_decode": "mlad",
+    "mla_dsv4_h128_prefill": "mlap",
+    "alphamoe": "amoe",
+}
 
 AGENT = "claude/claude-opus-5-5:max"
 REMOTE = "http://127.0.0.1:9000"
@@ -30,6 +53,7 @@ def run_name(prefix: str, task: str, cell: str, rep: int | None = None) -> str:
 
 def task_for(task: str, cell: str) -> str:
     return task + CELLS[cell][0]
+
 
 # Directories outside the run that hold prior KDA/MLA solutions or other runs'
 # agent transcripts. Banned by name rather than banning the whole home

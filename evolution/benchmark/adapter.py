@@ -40,7 +40,8 @@ BENCH_REPO_ROOT = Path(__file__).resolve().parent
 # workload dir (relative to candidates/) ->
 # (packaged task, default warmup, default repeat, registered shape mode)
 # Unsuffixed tasks score the full suite; shape-specific tasks select one shape.
-# 'max' uses the package's selection; 'pinned' selects the reviewed UUID below.
+# 'max' uses the package's selection; 'pinned' selects the reviewed UUID below;
+# 'subset:<name>' keeps the rows that WORKLOAD_SUBSETS[<name>] accepts.
 PACKAGED = {
     "alphamoe": ("alphamoe", 3, 30, "all"),
     "alphamoe_m128_e512_topk10_k2048_i128_fp8": ("alphamoe", 3, 30, "pinned"),
@@ -58,6 +59,8 @@ PACKAGED = {
     "kda/backward": ("kda_backward", 2, 20, "all"),
     "kda/backward_b1_t8192_h96": ("kda_backward", 2, 20, "max"),
     "mla_dsv4": ("mla_dsv4", 3, 50, "all"),
+    "mla_dsv4_h128_decode": ("mla_dsv4", 3, 50, "subset:mla_dsv4_h128_decode"),
+    "mla_dsv4_h128_prefill": ("mla_dsv4", 3, 50, "subset:mla_dsv4_h128_prefill"),
     "mla_dsv4_prefill_b2_qsum386_qmax257_h128_d512_swa16384_c16384_topk1152_bf16_hnd_varlen": (
         "mla_dsv4",
         3,
@@ -65,6 +68,8 @@ PACKAGED = {
         "pinned",
     ),
     "moe": ("moe", 10, 50, "all"),
+    "moe_decode": ("moe", 10, 50, "subset:moe_decode"),
+    "moe_prefill": ("moe", 10, 50, "subset:moe_prefill"),
     "msa/prefill": ("msa_prefill", 3, 50, "all"),
     "msa/prefill_b1_q4096_kv4096_hq64_hkv4_d128_topk16_bf16_flat": ("msa_prefill", 3, 50, "pinned"),
     "msa/decode": ("msa_decode", 3, 50, "all"),
@@ -94,6 +99,26 @@ PINNED_WORKLOAD_UUIDS = {
     "qwen38_prefill": "P3",
     "qwen38_expand": "S6",
     "vsa": "vsa-pooled-blk128-s80000-h8-topk156",
+}
+
+
+# Row filters for 'subset:<name>' shape modes. Each keeps a fixed set of the
+# package's rows (official and synthetic), chosen by their axes.
+WORKLOAD_SUBSETS = {
+    # Decode-sized MoE: a few tokens per expert. T=52..62 are near-duplicates,
+    # so one of them (56) stands for the group.
+    "moe_decode": lambda row: row["suite"] == "official"
+    and row["axes"]["seq_len"] in {1, 7, 16, 32, 56, 80},
+    # Prefill-sized MoE: the large official rows plus the T=32768 stress row.
+    "moe_prefill": lambda row: row["axes"]["seq_len"] >= 901,
+    # DSV4 sparse MLA with 128 query heads: decode rows (12 query tokens) and
+    # prefill-style varlen rows (386 query tokens).
+    "mla_dsv4_h128_decode": lambda row: row["suite"] == "official"
+    and row["axes"]["num_heads"] == 128
+    and row["axes"]["sum_q"] <= 64,
+    "mla_dsv4_h128_prefill": lambda row: row["suite"] == "official"
+    and row["axes"]["num_heads"] == 128
+    and row["axes"]["sum_q"] > 64,
 }
 
 
@@ -136,6 +161,13 @@ def import_benchmark(task_name: str):
 def select_workloads(bench, config):
     """Resolve explicit pins; delegate other modes to the packaged benchmark."""
 
+    if config.shape_mode.startswith("subset:"):
+        keep = WORKLOAD_SUBSETS[config.shape_mode.removeprefix("subset:")]
+        rows = bench.make_workloads(replace(config, shape_mode="all"))
+        selected = [row for row in rows if keep(row)]
+        if not selected:
+            raise ValueError(f"{bench.TASK_NAME}: subset {config.shape_mode!r} selects no rows")
+        return selected
     if config.shape_mode != "pinned":
         return bench.make_workloads(config)
     selected_uuid = PINNED_WORKLOAD_UUIDS.get(bench.TASK_NAME)
