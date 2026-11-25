@@ -59,7 +59,7 @@ To find a feature, search this file for the PTX spelling (e.g.
 |---|---|---|
 | [Oversized shared memory](#oversized-shared-memory-327kb-per-block) | launch attribute | 327KB vs 227KB per block |
 | [576-column TMEM](#576-column-tmem-and-exclusive-allocation) | `tcgen05.alloc.exclusive` | alloc 248 / dealloc 255, same as 512 columns |
-| [B collector](#collector-buffer-for-b-collectorb) | `collector::b` | N=96 ss: 48.0 vs 56.1 cyc/MMA; N ≥ 128: equal |
+| [B collector](#collector-buffer-for-b-collectorb) | `collector::b` | A, B in smem: N=64 / 96: 44.6 / 48.1 vs 48.1 / 56.1 cyc/MMA; N=128 / 256: same cyc, smem bytes read per MMA 8192 → 5120 / 12288 → 6144 |
 | [Early A release](#early-release-of-a-tcgen05commitsync_restrictsharedreadmmaa) | `commit.sync_restrict::shared::read::mma::a` | A freed ~0 / ~40 / ~290 cyc earlier at N=64/128/256 |
 | [Codebook weights](#codebook-weights-decompresslutb) | `decompress::lut::b` | 1.38 / 1.75 / 2.5 cyc per K at N=64/128/256 vs 1.5 / 2.0 / 4.0 |
 | [Dense FP8 K=64](#dense-f8f6f4-with-k64) | `kind::f8f6f4`, idesc bit 29 | 64 + 0.5·N cyc/MMA |
