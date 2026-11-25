@@ -83,7 +83,7 @@ To find a feature, search this file for the PTX spelling (e.g.
 | [Read-only async release](#read-only-release-to-the-async-proxy) | `fence.proxy.async::generic.release.sync_restrict...` | ~0 (56 with stores in flight) vs 7 (CTA) / 124 (full) |
 | [One-sided alias fences](#one-sided-alias-fences) | `fence.proxy.alias.{acquire,release}.sys` | acquire 4, release 1723 vs 1782 |
 | [Restricted bulk wait](#restricted-bulk-wait-wait_groupsync_restrictproxyasync) | `wait_group.sync_restrict::proxy::async` | same SASS and time as `.read` |
-| [Locality domains](#locality-domains) | `%locality_domain_id` | HBM 766 local / 947 default / 1179 remote |
+| [Locality domains](#locality-domains) | `%locality_domain_id` | HBM 766 local / 947 default / 1179 remote; 128 MiB stream 25.0 vs 28.4 µs |
 | [Per-CTA memory](#per-cta-global-memory) | `.minperctamemory` | not expressible in TIRx |
 
 ## Machine parameters
@@ -805,6 +805,9 @@ domain (CUDA Programming Guide §4.8; apache/tvm-tirx#242).*
 - **Mechanism.** A locality domain is a portion of the GPU with its own SMs
   and device memory. Memory can be allocated in a domain, a green context
   can restrict a kernel to a domain's SMs, and a CTA can read its domain ID.
+  Read-only data can be placed per domain as a replica (one copy per domain)
+  or partitioned (each domain holds a part, e.g. half of the experts, and
+  CTAs work on their own domain's part first).
 - **Measured.**
   - Topology of this part: 2 domains of 94 SMs, plus 12 supplemental SMs
     split 6/6; domains alternate by SM pair. A supplemental SM may report a
@@ -813,14 +816,52 @@ domain (CUDA Programming Guide §4.8; apache/tvm-tirx#242).*
     a default `cudaMalloc`, 1179 from the other domain. An L2 hit: 298 in all
     three cases.
   - Reading `%locality_domain_id`: ~62 cyc (`S2R SR_VIRTID`).
+  - Streaming read of data split into two halves, cold L2, 400 CTAs that
+    claim chunks through an atomic counter, own domain's half first, then
+    the other half (best chunk size per placement):
+
+    | Bytes read | Default `cudaMalloc` halves | Halves partitioned per domain | Partitioned, other domain's half first |
+    |---|---|---|---|
+    | 128 MiB | 28.4 µs | 25.0 µs | 34.2 µs |
+    | 512 MiB | 69.2 µs | 74.0 µs | ~98 µs |
+    | 1408 MiB | 159.0 µs | 163.2 µs | ~246 µs |
+
+    Default placement depends on the chunk size (512 MiB: 69–80 µs for
+    256 KiB–1 MiB chunks, 1408 MiB: 159–183 µs); partitioned placement
+    varies by at most 5% over the same chunk sizes.
 - **TIRx.**
   ```python
   domain = T.cuda.mov_sreg(32, "locality_domain_id")
   supplemental = T.cuda.mov_sreg(32, "locality_domain_supplemental_sm")
   ```
   The domain count and SMs per domain depend on the system; query them on
-  the host. NumSim models two domains (`domain = cluster % 2`) and alternates
-  the supplemental flag.
+  the host (`CU_DEVICE_ATTRIBUTE_LOCALITY_DOMAIN_COUNT`,
+  `CU_DEVICE_ATTRIBUTE_LOCALITY_DOMAIN_MULTIPROCESSOR_COUNT`). NumSim models
+  two domains (`domain = cluster % 2`) and alternates the supplemental flag.
+
+  Allocating memory in a domain from Python (cuda-python 13.5):
+  ```python
+  from cuda.bindings import driver as drv
+  prop = drv.CUmemAllocationProp()
+  prop.type = drv.CUmemAllocationType.CU_MEM_ALLOCATION_TYPE_PINNED
+  prop.location.type = drv.CUmemLocationType.CU_MEM_LOCATION_TYPE_DEVICE_LOCALITY_DOMAIN
+  prop.location.localized.deviceId = dev
+  prop.location.localized.localityDomainId = domain
+  _, gran = drv.cuMemGetAllocationGranularity(
+      prop, drv.CUmemAllocationGranularity_flags.CU_MEM_ALLOC_GRANULARITY_RECOMMENDED)
+  size = (nbytes + gran - 1) // gran * gran
+  _, handle = drv.cuMemCreate(size, prop, 0)
+  _, ptr = drv.cuMemAddressReserve(size, 0, 0, 0)
+  drv.cuMemMap(ptr, size, 0, handle, 0)
+  access = drv.CUmemAccessDesc()
+  access.location.type = drv.CUmemLocationType.CU_MEM_LOCATION_TYPE_DEVICE
+  access.location.id = dev
+  access.flags = drv.CUmemAccess_flags.CU_MEM_ACCESS_FLAGS_PROT_READWRITE
+  drv.cuMemSetAccess(ptr, size, [access], 1)
+  # CU_POINTER_ATTRIBUTE_LOCALITY_DOMAIN_ORDINAL on ptr reports the domain.
+  ```
+  The pointer can be wrapped as a torch tensor through
+  `__cuda_array_interface__` and passed to a TIRx kernel like any buffer.
 - **Example.** [g6_locality.py](kernels/g6_locality.py): each CTA reads its
   own domain's replica.
 
