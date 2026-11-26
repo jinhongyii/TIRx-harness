@@ -234,6 +234,8 @@ Seen by all four `rabl-kda-*` runs within the first two hours (2026-11-25):
 - Workaround used by the agent: capture a narrower slot range (fewer CTAs) so the JSON fits.
 - Suggestion: have the server compress the JSON trace, raise the limit for IKET, or return a
   clear hint ("capture fewer launches/CTAs or use pftrace") instead of a bare 500.
+- MoE round (`rmoe-*`, 2026-11-26 09:00-11:00 UTC): hit by 6 of 8 runs within the first two hours;
+  each worked around it by annotating fewer CTAs/warps. Worth fixing before the next round.
 
 ## 14. Banned-paths hook: false positive after `cd $VAR` — open, benign
 
