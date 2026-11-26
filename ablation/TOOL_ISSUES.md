@@ -248,6 +248,8 @@ Seen by all four `rabl-kda-*` runs within the first two hours (2026-11-25):
 - Suggestion: when a `cd` target cannot be resolved, skip `..`-relative paths that follow it
   instead of resolving them against the worktree root, or say in the error message which
   token matched and why.
+- Recurred in `rabl2-kda-norubin-r2`, 2026-11-26 03:35 UTC: `cd .local/tmp/s11 && cp ../../../candidates/...`
+  was blocked the same way; the agent again read the hook and continued with in-worktree paths.
 
 ## 15. CUDA-event timer fallback lets a candidate overlap consecutive calls — open, affects scores
 
