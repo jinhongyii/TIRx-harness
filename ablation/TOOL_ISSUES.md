@@ -248,3 +248,21 @@ Seen by all four `rabl-kda-*` runs within the first two hours (2026-11-25):
 - Suggestion: when a `cd` target cannot be resolved, skip `..`-relative paths that follow it
   instead of resolving them against the worktree root, or say in the error message which
   token matched and why.
+
+## 15. CUDA-event timer fallback lets a candidate overlap consecutive calls — open, affects scores
+
+- On :9001 CUPTI is unavailable, so `time_fn` (`benchmark_common.py`) falls back to one
+  CUDA-event pair around `iters` back-to-back calls with no L2 flush or other work between
+  them, and divides by `iters`. The CUPTI path it replaces uses `cold_l2_cache=True`, which
+  puts a flush kernel between calls and so serializes them.
+- `rabl2-kda-rubin-r1`, 2026-11-26 00:19-00:56 UTC: the agent built a "cross-call overlap".
+  K1 of call j+1 is launched with PDL against K2 of call j, uses a double-buffered workspace,
+  and fills the SMs K2 leaves idle. `griddepcontrol.wait` moves to the end of K1. Bit-exact
+  and checker-clean, but the gain exists only when the same op is called back to back with
+  nothing in between: one isolated call is not faster. Its best went 2.78x -> 2.98x from this
+  alone, then 3.05x with K2H (one CTA per head, which frees more SMs for the overlapped K1).
+- Not hidden by the agent (the frontier notes describe it), but it measures pipelined
+  throughput of repeated identical calls, not the latency of one call.
+- Suggestion: in the fallback, separate calls the way the CUPTI path does (an L2 flush or other
+  kernel between calls, or one event pair per call and the median); re-score frontiers with
+  that timer at collect time.
