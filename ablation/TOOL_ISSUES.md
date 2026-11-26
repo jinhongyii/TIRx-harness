@@ -295,3 +295,22 @@ Seen by all four `rabl-kda-*` runs within the first two hours (2026-11-25):
   found in pre-pass"), while `compute-sanitizer memcheck` reports 0 errors and the benchmark
   passes. Suspected: NCU's SASS patching on a kernel with cp.async.bulk, mbarrier waits and
   288 threads x 158 registers. Not yet minimized.
+
+## 18. Racecheck: coverage gaps and over-strict rule on relaxed atomics — open (MoE round)
+
+All three found and written up by the agents, with repros in their worktrees under `bugs/`:
+
+- `incomplete` on `red.global.add.noftz.v4.bf16x2` (`tirx.ptx.red_vec_half`):
+  `signal_write_not_recorded` (1666 findings), while the same kernel issuing four scalar
+  `red...bf16x2` per 16 bytes is `clean`. The vector reduction is missing from the signal
+  history. (`rmoe-moep-rubin-r2`, `bugs/racecheck-red-vec-half-incomplete/`)
+- `incomplete` (`signal_write_not_recorded`, 64 findings) on a correctly ordered accumulator
+  protocol: many CTAs `red.relaxed.gpu.add.f32` into a buffer, a `red.release.gpu` completion
+  counter, `wait_until` (acquire), then each CTA reads and clears its slice with relaxed v4
+  load/store. Clean at T=3 / local routing, incomplete at T=24 / distributed routing.
+  (`rmoe-moed-rubin-r2`, `bugs/racecheck-signal-write-not-recorded/`)
+- `error` with `data_race` for a stamped 64-bit word published with `st.relaxed.gpu` and polled
+  with `ld.relaxed.gpu` (seqlock-style validation). Under the PTX memory model these accesses are
+  morally strong and not a data race; Racecheck treats every unordered pair of strong atomics as a
+  race, stricter than PTX. Related to #12. (`rmoe-moed-rubin-r2`,
+  `bugs/racecheck-relaxed-atomics-reported-as-race/`)
