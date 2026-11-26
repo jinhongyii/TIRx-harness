@@ -270,3 +270,28 @@ Seen by all four `rabl-kda-*` runs within the first two hours (2026-11-25):
 - Suggestion: in the fallback, separate calls the way the CUPTI path does (an L2 flush or other
   kernel between calls, or one event pair per call and the median); re-score frontiers with
   that timer at collect time.
+
+## 16. Synccheck/Racecheck: `incomplete` above 256 KB of shared memory — open, blocks Rubin 327 KB kernels
+
+- Found and minimized by `rmoe-moed-norubin-r2` (2026-11-26 ~13:30 UTC; report and repro in
+  its worktree under `bugs/synccheck-incomplete-smem-over-256k/`).
+- Any kernel whose dynamic shared-memory span exceeds 2^18 = 262144 bytes gets verdict
+  `incomplete`: `analysis_incomplete: kernel:<name>:shared-memory virtual address span N exceeds
+  the 18-bit descriptor address space` (reason `native_frontend_unsupported`). sm_107a allows
+  ~327 KB per CTA, so legal Rubin configurations cannot be checked.
+- Repro: a 32-thread kernel with one mbarrier and one 16 KB bulk copy into the end of a large
+  shared buffer; 200 KB -> clean, 300 KB -> incomplete.
+- Workaround used by the agents: check the same kernel with fewer pipeline stages (< 256 KB),
+  which exercises the same synchronization code but not the production layout.
+- Suggestion: model shared memory with a wider address space (the descriptor encodes addr>>4
+  in 14 bits on SM100; Rubin's larger smem needs the 18-bit field interpreted accordingly) or
+  fall back to a non-descriptor model instead of giving up.
+
+## 17. NCU application replay: illegal address on a persistent bulk-copy MoE kernel — open
+
+- Same run, `bugs/ncu-launchfailed-persistent-moe/REPORT.md`. Beyond #10 (kernel replay fails),
+  `--replay-mode application --section SpeedOfLight` makes the profiled application itself
+  fault with `CUDA_ERROR_ILLEGAL_ADDRESS` ("Failed launching for SW Counters::0", "No shaders
+  found in pre-pass"), while `compute-sanitizer memcheck` reports 0 errors and the benchmark
+  passes. Suspected: NCU's SASS patching on a kernel with cp.async.bulk, mbarrier waits and
+  288 threads x 158 registers. Not yet minimized.
