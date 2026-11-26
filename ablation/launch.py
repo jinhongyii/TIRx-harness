@@ -72,6 +72,31 @@ def _selected(args) -> list[tuple[str, str, str]]:
 
 RUBIN_LINK = "- [Rubin (SM107) features](rubin/README.md)"
 
+# Both Rubin-study cells are told to use Rubin's new features; only the rubin cell is
+# pointed at the Rubin wiki, which is the treatment (the norubin cell bans that page).
+RUBIN_FEATURES = """
+## Rubin hardware
+
+This GPU is a Rubin part (sm_107a). Actively look for and use the hardware
+features that are new on Rubin relative to Blackwell (SM100) wherever they can
+make this kernel faster, and treat them as a main source of ideas alongside the
+PTX ISA manual.
+"""
+RUBIN_WIKI_POINTER = """
+The `tirx-wiki` Rubin (SM107) features page,
+`.claude/skills/tirx-wiki/rubin/README.md`, documents each new feature: what it
+optimizes, its measured instruction cost on VR200, the TIRx spelling and
+pitfalls, and runnable checked kernels. Read it early.
+"""
+
+
+def rubin_note(cell: str) -> str:
+    """The Rubin paragraph appended to a Rubin-study run's prompt ('' for other cells)."""
+
+    if cell not in ("rubin", "norubin"):
+        return ""
+    return RUBIN_FEATURES + (RUBIN_WIKI_POINTER if cell == "rubin" else "")
+
 
 def _drop_rubin_link(worktree: Path) -> None:
     """Remove the Rubin section's entry from tirx-wiki/SKILL.md (norubin cell).
@@ -108,7 +133,7 @@ def _init_one(task: str, cell: str, name: str, remote: str) -> str:
         result = subprocess.run(command, cwd=REPO, stdout=stream, stderr=subprocess.STDOUT)
     prompt = RUNS / name / "PROMPT.md"
     if result.returncode == 0 and prompt.is_file():
-        prompt.write_text(prompt.read_text().rstrip("\n") + "\n" + TEMP_RULE)
+        prompt.write_text(prompt.read_text().rstrip("\n") + "\n" + rubin_note(cell) + TEMP_RULE)
         if CELLS[cell][1] == "ablation_no_rubin":
             _drop_rubin_link(RUNS / name / "worktree")
     return f"{name}: init exit {result.returncode} (log {log})"
