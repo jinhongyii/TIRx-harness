@@ -38,6 +38,30 @@ compare = partial(compare_tensors, cast_to_float32=True)
 KV_DTYPES = {"bfloat16": torch.bfloat16, "float8_e4m3fn": torch.float8_e4m3fn}
 
 
+# H=128 rows (the Rubin study subsets), calibrated against an fp32 oracle on VR200 with
+# FlashInfer 0.7.6 TRT-LLM: bf16 RMS ratio <= 0.0027, fp8 decode <= 0.049 (atol needed at
+# rtol 2e-2: 4.2e-3), fp8 prefill <= 0.015 (4.3e-3). The gates keep >= 1.6x headroom over
+# TRT-LLM and reject treating bf16 KV as fp8 (RMS 0.014) and dropping 10% of the compressed
+# slots (fp8 decode 0.44, fp8 prefill 0.029), which the general gates above let through.
+H128_GATES = {
+    ("bfloat16", "decode"): (ATOL, RTOL, (0.006,)),
+    ("bfloat16", "prefill"): (ATOL, RTOL, (0.006,)),
+    ("float8_e4m3fn", "decode"): (1e-2, 2e-2, (0.12,)),
+    ("float8_e4m3fn", "prefill"): (1e-2, 2e-2, (0.025,)),
+}
+
+
+def h128_gate(entry):
+    """The calibrated gate of an H=128 row, as per-entry overrides; other rows get none."""
+
+    axes = entry["axes"]
+    if int(axes.get("num_heads", 0)) != 128:
+        return {}
+    kind = "decode" if int(axes["sum_q"]) <= 64 else "prefill"
+    atol, rtol, rms = H128_GATES[(str(axes.get("kv_dtype", "bfloat16")), kind)]
+    return {"atol": atol, "rtol": rtol, "required_rms_error_ratios": rms}
+
+
 def gate_for(kv_dtype):
     """(atol, rtol, required_rms_error_ratios) for a row's kv_dtype."""
 
@@ -307,6 +331,7 @@ def run_suite(
     rows = []
     for kv_dtype, group in groups.items():
         atol, rtol, rms_ratios = gate_for(kv_dtype)
+        group = [{**w, **h128_gate(w)} for w in group]
         rows.extend(
             run_benchmark(
                 name="mla_dsv4_sparse_decode_h512",
