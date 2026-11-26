@@ -321,3 +321,14 @@ All three found and written up by the agents, with repros in their worktrees und
   morally strong and not a data race; Racecheck treats every unordered pair of strong atomics as a
   race, stricter than PTX. Related to #12. (`rmoe-moed-rubin-r2`,
   `bugs/racecheck-relaxed-atomics-reported-as-race/`)
+
+## 19. Racecheck: false TMEM out-of-bounds for columns >= 512 of a 576-column exclusive allocation (cta_group::2) — open
+
+- Found and minimized by `rmoe2-moep-norubin-r1` (2026-11-26 22:53 UTC; `bugs/racecheck-tmem-576-exclusive/`
+  in its worktree, with `repro.py` and `repro2.py`).
+- `tcgen05.cp.cta_group::2.32x128b.warpx4` into column 512 of a `tcgen05.alloc.exclusive.cta_group::2 ... 576`
+  allocation gives `[ERROR] tmem_access_out_of_bounds: TMEM access columns [512, 513) are outside [0, 512)`.
+  PTX allows nCols up to 576 with `.exclusive` on sm_107f, and the kernel runs correctly on VR200.
+- The cta_group::1 equivalent (tcgen05.st/ld at column 544 of a 576-column exclusive allocation) is reported
+  clean, so the 512-column cap is applied only to cta_group::2 async (`tcgen_work`) accesses.
+- Impact: kernels that use Rubin's extra 64 TMEM columns for 2-CTA MMA scale factors cannot pass Racecheck.
