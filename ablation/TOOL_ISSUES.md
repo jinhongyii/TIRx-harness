@@ -256,6 +256,9 @@ Seen by all four `rabl-kda-*` runs within the first two hours (2026-11-25):
   "locality\\|sm_107\\|rubin" references/manuals/cuda_programming_guide.rst` was blocked: the hook
   treats the bare grep pattern word `rubin` as a path relative to the `cd` target. The agent dropped
   `rubin` from the pattern and continued; benign.
+- Same class, `rmoe2-moep-rubin-r2`, 2026-11-26 21:43 UTC: a python heredoc whose code comment said
+  `# ablation 1: skip selection rounds` (the agent's own A/B experiment) was blocked as a reference to
+  the banned `ablation/**`. Bare words in comments or strings should not be resolved as paths.
 
 ## 15. CUDA-event timer fallback lets a candidate overlap consecutive calls — open, affects scores
 
