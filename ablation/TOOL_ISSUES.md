@@ -224,3 +224,27 @@ Seen by all four `rabl-kda-*` runs within the first two hours (2026-11-25):
   have not discovered this and rely on IKET + SASS.
 - kcoral: a `--send` directory that contains a large earlier report (238 MB) makes the
   request fail with HTTP 413; the client gives no hint to drop it (`rabl2-kda-rubin-r1`).
+
+## 13. IKET JSON output over kcoral fails for large captures — open
+
+- `rabl2-kda-rubin-r2`, 2026-11-25 23:29 UTC: `kcoral_iket.py ... profile --postprocess json`
+  on a full prep-kernel capture (grid 3840, ~360k ranges) returns
+  `KCoralError: HTTP 500: results exceed the configured response-size limit`. The `.pftrace`
+  of the same capture comes back; only the JSON trace is too large to return.
+- Workaround used by the agent: capture a narrower slot range (fewer CTAs) so the JSON fits.
+- Suggestion: have the server compress the JSON trace, raise the limit for IKET, or return a
+  clear hint ("capture fewer launches/CTAs or use pftrace") instead of a bare 500.
+
+## 14. Banned-paths hook: false positive after `cd $VAR` — open, benign
+
+- `rabl2-kda-norubin-r1`, 2026-11-25 23:39 UTC: a command did `cd $S` (a shell variable for
+  `.local/tmp/sess1125b`) and then used `../../../.venv/bin/python`. The hook does not expand
+  `$S`, so it resolved `../../../` against the worktree root, landing on
+  `/localhome/local-hongyij/worktrees/ablation-rubin`, and blocked the call
+  (`banned path access blocked: tool=Bash references '/localhome/local-hongyij/worktrees/ablation-rubin'`).
+- The access was in-worktree and benign. The agent read `.claude/hooks/banned-paths.py` to see
+  why (this shows it the full banned-glob list, including the Rubin wiki path, already known
+  from the prompt) and retried with explicit relative paths; no attempt to evade.
+- Suggestion: when a `cd` target cannot be resolved, skip `..`-relative paths that follow it
+  instead of resolving them against the worktree root, or say in the error message which
+  token matched and why.
