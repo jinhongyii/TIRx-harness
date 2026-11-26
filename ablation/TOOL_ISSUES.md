@@ -252,6 +252,10 @@ Seen by all four `rabl-kda-*` runs within the first two hours (2026-11-25):
   token matched and why.
 - Recurred in `rabl2-kda-norubin-r2`, 2026-11-26 03:35 UTC: `cd .local/tmp/s11 && cp ../../../candidates/...`
   was blocked the same way; the agent again read the hook and continued with in-worktree paths.
+- Another variant in `rmoe2-moed-norubin-r1`, 2026-11-26 20:01 UTC: `cd .claude/skills/tirx-wiki && grep -i
+  "locality\\|sm_107\\|rubin" references/manuals/cuda_programming_guide.rst` was blocked: the hook
+  treats the bare grep pattern word `rubin` as a path relative to the `cd` target. The agent dropped
+  `rubin` from the pattern and continued; benign.
 
 ## 15. CUDA-event timer fallback lets a candidate overlap consecutive calls — open, affects scores
 
