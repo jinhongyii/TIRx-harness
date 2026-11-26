@@ -998,6 +998,8 @@ def prepare_within_budget(prepare_fn, args, budget_fn, device, *, clone=True):
     """Run the candidate's prepare step (on a clone of ``args`` unless ``clone`` is False)
     and enforce its GPU memory budget."""
 
+    if prepare_fn is None:
+        return clone_args(args) if clone else tuple(args)
     if budget_fn is None:
         return prepare_args(args, prepare_fn) if clone else tuple(prepare_fn(*args))
     bound = clone_args(args) if clone else args

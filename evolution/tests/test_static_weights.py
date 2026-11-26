@@ -117,6 +117,14 @@ def test_setup_memory_budget(monkeypatch, before, after, passes):
             run()
 
 
+def test_no_prepare_step_binds_a_clone(monkeypatch):
+    # The baseline-only mode has no prepare step; the budget then has nothing to measure.
+    monkeypatch.setattr(benchmark_common, "setup_memory_reading", lambda device: 1 / 0)
+    args = (torch.ones(2),)
+    bound = prepare_within_budget(None, args, lambda a: 0, torch.device("cpu"))
+    assert bound[0] is not args[0] and bound[0].sum() == 2
+
+
 def test_rubin_workloads_enable_static_weights():
     root = adapter.CANDIDATES_ROOT
     assert adapter._static_weights(root / "moe_decode")
