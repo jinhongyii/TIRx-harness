@@ -332,3 +332,20 @@ All three found and written up by the agents, with repros in their worktrees und
 - The cta_group::1 equivalent (tcgen05.st/ld at column 544 of a 576-column exclusive allocation) is reported
   clean, so the 512-column cap is applied only to cta_group::2 async (`tcgen_work`) accesses.
 - Impact: kernels that use Rubin's extra 64 TMEM columns for 2-CTA MMA scale factors cannot pass Racecheck.
+
+## 20. Racecheck does not model the TMA validity report (hardware Lamport) — open, Rubin-specific
+
+- `rmoe2-moed-rubin-r2`, 2026-11-26 23:52-00:15 UTC: its split-K partials are handed off with the
+  Rubin TMA validity report (`cp.async.bulk ... mbarrier::report::validity::per_16bytes`, sentinel-filled
+  slots, no flags or fences; the pattern of `skills/tirx-wiki/rubin/kernels/g5_lamport.py`). Racecheck
+  reports 2048 findings (T=80) / 7 (T=7) as data races, all inside the Lamport slot allocation; the agent
+  verified that and accepted them as expected, other configs clean. `rmoe2-moed-rubin-r1` uses the same
+  hand-off.
+- The validity report makes the consumer re-issue the copy until no 16-byte chunk holds the sentinel, so
+  the unordered producer store / consumer bulk load pair is correct by construction; Racecheck treats it
+  as an ordinary unordered conflicting access.
+- Impact: every Lamport kernel gets an `error` verdict, so agents learn to ignore findings in those
+  buffers, which would also hide a real race there.
+- Suggestion: model `report::validity` copies as validated reads (a conflicting write is acceptable when
+  the reader re-checks the sentinel), or at least report them as `review` with a Lamport-specific reason.
+  The Rubin wiki's Lamport example (`g5_lamport.py`) should then check clean.
