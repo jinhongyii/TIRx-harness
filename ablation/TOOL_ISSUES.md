@@ -368,3 +368,8 @@ All three found and written up by the agents, with repros in their worktrees und
   agent's reduced geometry. Other runs report single Racecheck runs of 100-300 s for small configs.
 - Impact: the most complex path of a frontier member stays unchecked; agents fall back to smaller
   configs that may not exercise the production protocol.
+- Host memory: Racecheck on these kernels uses 100-260 GB of host RAM per run
+  (`rmoe2-moep-rubin-r1` 162 GB after 36 min; `rmoe2-moed-norubin-r1` 110 GB growing ~4 GB/min toward
+  a 260 GB cap it set itself, 2026-11-27 16:25-16:35 UTC). Several runs launching it concurrently on the
+  shared host can exhaust memory; `rmoe2-moed-norubin-r1`'s v20 check was stopped without a verdict for
+  host memory.
