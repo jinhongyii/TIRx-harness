@@ -349,3 +349,14 @@ All three found and written up by the agents, with repros in their worktrees und
 - Suggestion: model `report::validity` copies as validated reads (a conflicting write is acceptable when
   the reader re-checks the sentinel), or at least report them as `review` with a Lamport-specific reason.
   The Rubin wiki's Lamport example (`g5_lamport.py`) should then check clean.
+
+## 21. A latent cross-CTA race passed the official correctness gate (moe_prefill) — note
+
+- `rmoe2-moep-rubin-r2`: the `fused-scatter-combine` frontier member committed at 02:15 UTC (2.23x)
+  started GEMM2 early via per-expert flags, but waited for half the tiles its 2-CTA GEMM1 pair publishes
+  (the count missed the cluster size). The official benchmark passed it repeatedly (the race rarely
+  fires in the scored rows); the agent found it at 03:40 only because a new variant's output differed
+  (rel_rms 0.06-0.13), fixed it at 03:42 (commit 0d30ef8f, 2.15x after the fix).
+- Whether Synccheck/Racecheck were run on that exact 2-CTA path before admission is not visible in the
+  transcript (the 03:09 checker run covered the route and 1-CTA GEMM2 kernels). If they were, this is a
+  checker miss; either way the official gate alone does not catch timing-dependent hand-off races.
