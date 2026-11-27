@@ -360,3 +360,11 @@ All three found and written up by the agents, with repros in their worktrees und
 - Whether Synccheck/Racecheck were run on that exact 2-CTA path before admission is not visible in the
   transcript (the 03:09 checker run covered the route and 1-CTA GEMM2 kernels). If they were, this is a
   checker miss; either way the official gate alone does not catch timing-dependent hand-off races.
+
+## 22. Racecheck times out (incomplete) on large persistent MoE kernels — note
+
+- `rmoe2-moed-norubin-r1` (2026-11-27 ~11:00-13:30 UTC): Racecheck on the GATHER-mode path of its
+  `hybrid-colown-streamk` frontier ran ~2-4 h and ended `incomplete` on the time budget, even on the
+  agent's reduced geometry. Other runs report single Racecheck runs of 100-300 s for small configs.
+- Impact: the most complex path of a frontier member stays unchecked; agents fall back to smaller
+  configs that may not exercise the production protocol.
