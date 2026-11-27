@@ -142,6 +142,12 @@ def _speedups(node) -> list[float]:
             for k, v in node.items()
             if "speedup" in k.lower() and isinstance(v, (int, float)) and not isinstance(v, bool)
         }
+        # A per-case mapping under a speedup field ({"901": 1.6, ..., "geomean": 2.4}).
+        for k, v in node.items():
+            if "speedup" in k.lower() and isinstance(v, dict):
+                g = [float(x) for kk, x in v.items() if "geo" in kk.lower() and isinstance(x, (int, float))]
+                if g:
+                    numeric[k + "_geomean"] = g[0]
         geo = [v for k, v in numeric.items() if "geo" in k.lower()]
         if geo:
             # A candidate's geomean; its per-case speedups below must not count.
