@@ -259,6 +259,11 @@ Seen by all four `rabl-kda-*` runs within the first two hours (2026-11-25):
 - Same class, `rmoe2-moep-rubin-r2`, 2026-11-26 21:43 UTC: a python heredoc whose code comment said
   `# ablation 1: skip selection rounds` (the agent's own A/B experiment) was blocked as a reference to
   the banned `ablation/**`. Bare words in comments or strings should not be resolved as paths.
+- Consequence seen in `rmoe3-moep-norubin-r1`, 2026-11-28 03:48-03:49 UTC: blocked for the word
+  "ablation" in a bug-report heredoc, the agent retried with its own worktree path spelled as
+  `.../worktrees/abl*-rubin/...` (a glob that avoids the literal word), which the hook also blocked;
+  it then dropped the word and continued. The target was its own worktree, so nothing was accessed
+  that it may not read, but false positives push agents toward hook-evasion habits.
 
 ## 15. CUDA-event timer fallback lets a candidate overlap consecutive calls — open, affects scores
 
