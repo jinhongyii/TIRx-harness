@@ -390,3 +390,12 @@ All three found and written up by the agents, with repros in their worktrees und
   a 260 GB cap it set itself, 2026-11-27 16:25-16:35 UTC). Several runs launching it concurrently on the
   shared host can exhaust memory; `rmoe2-moed-norubin-r1`'s v20 check was stopped without a verdict for
   host memory.
+
+## 23. Checkers report `incomplete` when the PrimFunc carries no target arch (sm_107 descriptors) — usability
+
+- `rmla-mlap-norubin-r1`, 2026-11-28 09:02 UTC: Synccheck/Racecheck returned `incomplete` because the traced
+  PrimFunc had no target arch attached, so the checker could not choose sm_107 tcgen05 descriptor semantics
+  (15-bit smem start address, 576-column TMEM); the agent had to find how the checker reads the arch.
+  `rmla-mlap-rubin-r2` saw `incomplete` on its persistent kernel in the same hour.
+- Suggestion: take the arch from the compile target / kernel attrs automatically, or say in the verdict
+  which arch-dependent feature could not be modelled and how to pass the arch.
