@@ -343,6 +343,12 @@ All three found and written up by the agents, with repros in their worktrees und
 - The cta_group::1 equivalent (tcgen05.st/ld at column 544 of a 576-column exclusive allocation) is reported
   clean, so the 512-column cap is applied only to cta_group::2 async (`tcgen_work`) accesses.
 - Impact: kernels that use Rubin's extra 64 TMEM columns for 2-CTA MMA scale factors cannot pass Racecheck.
+- Synccheck has the same gap, and for cta_group::1 too: `rmla-mlad-norubin-r1` (2026-11-28 07:18 UTC,
+  `bugs/synccheck-tmem-576-sm107/` with repro.py) gets `tcgen_invalid_columns` ("tcgen05 column count must
+  be a multiple of 32 in 32..=512, got 576") for `tcgen05.alloc.exclusive.cta_group::1 ... 576`, which PTX
+  allows on sm_107f and which runs correctly in its MLA decode frontier. The error stops the analysis, so
+  every MLA kernel that keeps O (512 columns) plus S/P (64) in TMEM is unverifiable by Synccheck.
+  `rmoe2-moep-norubin-r2` also filed the Racecheck variant independently.
 
 ## 20. Racecheck does not model the TMA validity report (hardware Lamport) — open, Rubin-specific
 
