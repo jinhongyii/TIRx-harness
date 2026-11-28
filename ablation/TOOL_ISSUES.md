@@ -349,6 +349,12 @@ All three found and written up by the agents, with repros in their worktrees und
   allows on sm_107f and which runs correctly in its MLA decode frontier. The error stops the analysis, so
   every MLA kernel that keeps O (512 columns) plus S/P (64) in TMEM is unverifiable by Synccheck.
   `rmoe2-moep-norubin-r2` also filed the Racecheck variant independently.
+- Racecheck now rejects the cta_group::1 allocation too: `rmla-mlap-norubin-r1` (2026-11-28 18:06 UTC,
+  `bugs/numsim-tmem-576-columns/` with repro.py, check_output.txt and gpu_output.txt) gets `tcgen_invalid_columns`
+  from both Synccheck and Racecheck for `tcgen05.alloc.exclusive.cta_group::{1,2} ... 576`, with `0 semantic memory
+  access(es)` analyzed. On VR200 the same kernel writes and reads all 576 columns with 0 mismatches. So the
+  "cta_group::1 is reported clean" observation above no longer holds for this allocation form. Its fp8 MLA prefill
+  kernel cg1-fullhead (O = 512 columns + 64-column S) passes the official gates but cannot be race- or sync-checked.
 
 ## 20. Racecheck does not model the TMA validity report (hardware Lamport) — open, Rubin-specific
 
