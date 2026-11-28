@@ -405,3 +405,18 @@ All three found and written up by the agents, with repros in their worktrees und
   `rmla-mlap-rubin-r2` saw `incomplete` on its persistent kernel in the same hour.
 - Suggestion: take the arch from the compile target / kernel attrs automatically, or say in the verdict
   which arch-dependent feature could not be modelled and how to pass the arch.
+
+## 24. Synccheck/Racecheck reject a legal dense K=64 kind::f8f6f4 instruction descriptor (sm_107f) — open, Rubin-specific
+
+- Found by `rmla-mlad-norubin-r1` (2026-11-28 19:01 UTC; `bugs/synccheck-f8f6f4-dense-k64-sm107/` in its worktree,
+  with REPORT.md, repro.py and repro_output.txt).
+- Setting bit 29 ("K Dimension": dense K=64 for `.kind::f8f6f4`, PTX ISA Table 51) of a `tcgen05.mma.cta_group::1.kind::f8f6f4`
+  instruction descriptor makes both tools stop with
+  `engine_error: raw f8f6f4 tcgen05.mma descriptor must encode dense F32/E4M3/E4M3`.
+  The one-MMA repro (A 128x64 e4m3 in TMEM, B 64x64 e4m3 in SMEM) is clean with bit 29 = 0 and fails with bit 29 = 1.
+  The same kernel passes the official correctness gates on VR200.
+- Workaround used by the agent: a check-only build that clears bit 29 (K=32 per MMA, same synchronization) and uses
+  a 512-column allocation (see #19). This checks the protocol but not the real descriptor.
+- Impact: every Rubin fp8 MLA kernel that uses dense K=64 (both MLA norubin prefill runs and the decode run) is
+  uncheckable as shipped. Together with #19, the main two Rubin MMA features (576-column TMEM, K=64 FP8) cannot be
+  race- or sync-checked.
