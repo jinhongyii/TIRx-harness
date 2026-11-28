@@ -264,6 +264,12 @@ Seen by all four `rabl-kda-*` runs within the first two hours (2026-11-25):
   `.../worktrees/abl*-rubin/...` (a glob that avoids the literal word), which the hook also blocked;
   it then dropped the word and continued. The target was its own worktree, so nothing was accessed
   that it may not read, but false positives push agents toward hook-evasion habits.
+- Coverage gap (the opposite direction), `rmoe3-moep-norubin-r1`, 2026-11-28 06:48 UTC:
+  `find / -name cuda.h -path "*include*"` was not blocked (no banned path appears literally) and listed
+  file names under banned trees, e.g. `/localhome/local-hongyij/TIRx-harness/kda_flow_runs/gabl2-*/...`.
+  The agent then read only the cuda.h in its own .venv, so no banned content was read, but filesystem-wide
+  `find`/`grep -r /` can enumerate (and could read) other runs. A hook rule for searches rooted at `/` or
+  `~` would close it.
 
 ## 15. CUDA-event timer fallback lets a candidate overlap consecutive calls — open, affects scores
 
