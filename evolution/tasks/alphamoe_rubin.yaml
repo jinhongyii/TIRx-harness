@@ -51,6 +51,10 @@ spec: |
   setup may copy them once into any layout or memory placement, for example
   split across the GPU's locality domains, and the timed call may read only
   that copy; the correctness checks never change these inputs in place.
+  Copies must keep every value bit-exact: no requantization, rescaling or
+  change of number format or scale granularity (for example no conversion to
+  MXFP8/UE8M0 block scales); a kernel may only read the original values in a
+  different layout or placement.
   setup may hold at most one extra copy: the GPU memory it adds, measured per
   process, is capped at 1.1x the static inputs plus twice the other inputs
   plus 64 MiB of scratch.

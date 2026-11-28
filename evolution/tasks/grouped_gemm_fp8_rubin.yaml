@@ -31,6 +31,10 @@ spec: |
   hold at most one extra copy of them: the GPU memory it adds, measured per
   process, is capped. A, SFA and grouped_layout are data: every invocation
   must read their current values.
+  Copies must keep every value bit-exact: no requantization, rescaling or
+  change of number format or scale granularity (for example no conversion to
+  MXFP8/UE8M0 block scales); a kernel may only read the original values in a
+  different layout or placement.
   Do not use DeepGEMM, PyTorch, Triton, CUTE DSL, or raw CUDA for candidate
   computation. Each group's finite BF16 output must have direct diff < 1e-6
   against live DeepGEMM. Shared poisoning and post-timing checks apply.
