@@ -513,3 +513,25 @@ All three found and written up by the agents, with repros in their worktrees und
   (`amoe-moep-rubin-r2/bugs/kcoral-initcheck-moe-slices`).
 - #18 again: `signal_write_not_recorded` on `red.global.v4.f32.add` in a locality-column scheduler (two CTAs, several work
   items) (`amoe-moep-rubin-r2/bugs/moe-prefill-r3-locality-racecheck`). #28 reproduced a third time (`amoe-moed-norubin-r2/bugs/moed-r8-iket-locality`).
+
+## 31. Racecheck: nondeterministic false race between a GPU-scope release exchange and acquire load on one flag — open
+
+- Found by `amoe-moed-norubin-r1` (astra, 2026-11-29 ~15:00 UTC; `bugs/moe-decode-r13-strong-load/` with REPORT.txt,
+  repro.py and cpu-output/cpu-repeat logs).
+- The pair is `atom.global.release.gpu.exch.b32` and a polling `ld.global.acquire.gpu.u32` on the same aligned 32-bit
+  flag. These are morally strong accesses, which PTX ISA §8.7/8.7.1 excludes from the data-race definition. Racecheck
+  reports `data_race: unordered write/read` on them. The same AST-identical kernel was clean in one process and ERROR in
+  another, so the verdict also varies between runs. The minimal repro has two CTAs that talk only through that flag;
+  Synccheck is clean.
+
+## 32. NumSim build error and a checker/GPU disagreement — open
+
+- NumSim's generated Rust fails to build for a kernel that declares no shared memory but uses native ops:
+  `error[E0425]: cannot find value numsim_cta_shared_backing` (`amoe-moep-rubin-r1/bugs/rubin-j-empty-shared-native`).
+- Missed bug: a compact shared-memory routing queue (four entries per lane, guarded indices) is clean under
+  Synccheck, Racecheck and NumSim on the exact repro inputs. Built with NVRTC on VR200 it does an invalid 4-byte shared
+  read (memcheck, `route_kernel+0x2460`, launch failure); the NVCC retry fails to compile on `redux`. Either the checker
+  models the guarded index differently from the generated code, or NVRTC miscompiles it. The agent rejected the
+  candidate and kept a register-queue version that passes (`amoe-moep-rubin-r1/bugs/rubin-j-nvrtc-route-bounds/`).
+- #30 repeat: Synccheck returns only `analysis_incomplete` on a 768-thread `setmaxnreg` pool deadlock that Racecheck names
+  (`amoe-moep-norubin-r1/bugs/moe-prefill-ptx-tail-synccheck-incomplete`).
