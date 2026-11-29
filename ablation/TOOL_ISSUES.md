@@ -474,3 +474,28 @@ All three found and written up by the agents, with repros in their worktrees und
   cannot be profiled with IKET. Expected: support green contexts, or report that they are unsupported.
 - #17 addendum: NCU replay/launch failures on sm_107 keep piling up. The astra runs filed about 10 more NCU reports
   this session (`*-ncu*` under amoe-*/worktree/bugs/).
+
+## 29. Synccheck: fixed 100,000-state limit is reached on ordinary MoE pipelines — open
+
+- Hit by three astra runs on 2026-11-29: `amoe-moed-norubin-r2/bugs/moed-r5-synccheck-state-limit` (six-stage fused TMEM
+  kernel, both GEMMs, 8 iterations with slot reuse), `amoe-moed-rubin-r2/bugs/synccheck-async-down-e5ARKF` (cp.async +
+  mbarrier down-projection handoff) and `amoe-moed-rubin-r2/bugs/moed-3gzJYB-synccheck` (reduced grouped GEMM, T=3,
+  two experts).
+- The result is `INCOMPLETE analysis_incomplete/resource_limit` at about 100,002 states, while Racecheck is clean on the
+  same kernels. Real decode/prefill pipelines therefore cannot get a synchronization certificate. The bound should be
+  configurable, or the state space reduced (symmetry across CTAs and iterations).
+
+## 30. NumSim frontend gaps hit by the astra MoE runs — open
+
+- `cooperative=True` launches: `launch field "cooperative" has unsupported numerical semantics`, so the analysis is
+  incomplete (`amoe-moed-norubin-r1/bugs/moe-decode-r6-cooperative-checker`).
+- Scalar launch extents bound through `NumSimCase.args`: `UnsupportedTIRxError: NumSim launch extent is not statically
+  known` (`amoe-moep-norubin-r1/bugs/moe-opt-numsim-dynamic-grid-b`).
+- Lane-dependent mbarrier waits in one warp: NumSim execution raises `one warp mbarrier.try_wait cannot suspend lanes with
+  different readiness or barrier/phase requests`, although Synccheck/Racecheck certify the same case
+  (`amoe-moed-rubin-r1/bugs/rubin-divergent-mbarrier-f`).
+- In a mixed pipeline, Synccheck reports `incomplete` with no explanation, while Racecheck reports a concrete
+  `setmaxnreg_pool_deadlock`. A minimal register-only control gives `error` from both tools
+  (`amoe-moep-norubin-r1/bugs/moe-prefill-synccheck-register-pool-c`).
+- #13 (IKET response size) hit four more times; #26 (scalar fp8) again in `amoe-moed-norubin-r1`; #16 (oversized smem)
+  again in `amoe-moed-rubin-r2`.
