@@ -499,3 +499,9 @@ All three found and written up by the agents, with repros in their worktrees und
   (`amoe-moep-norubin-r1/bugs/moe-prefill-synccheck-register-pool-c`).
 - #13 (IKET response size) hit four more times; #26 (scalar fp8) again in `amoe-moed-norubin-r1`; #16 (oversized smem)
   again in `amoe-moed-rubin-r2`.
+- (#30, 2026-11-29 12:47) Another frontend gap: Synccheck/Racecheck reject the launch preference
+  `preferred_shared_memory_carveout=100` as `native_frontend_unsupported` before any barrier is analyzed
+  (`amoe-moed-rubin-r2/bugs/rubin-MB5SZF/carveout`). The same report shows #29 (state limit) already at T=1, K=384,
+  three stages, and #17 (NCU replay pass 2 `LaunchFailed`). #18: `signal_write_not_recorded` on v4 fp32 atomic output
+  reductions when one CTA runs several tiles, with 386 coverage findings (`amoe-moep-rubin-r1/bugs/rubin-next-20261129d-tools`).
+  #28 reproduced independently by `amoe-moep-norubin-r2/bugs/iket-green-context-row-spectrum`.
