@@ -535,3 +535,8 @@ All three found and written up by the agents, with repros in their worktrees und
   candidate and kept a register-queue version that passes (`amoe-moep-rubin-r1/bugs/rubin-j-nvrtc-route-bounds/`).
 - #30 repeat: Synccheck returns only `analysis_incomplete` on a 768-thread `setmaxnreg` pool deadlock that Racecheck names
   (`amoe-moep-norubin-r1/bugs/moe-prefill-ptx-tail-synccheck-incomplete`).
+- (2026-11-29 16:47) #32 addendum: Synccheck and Racecheck also fail to compile a kernel that declares
+  `pool = txl.smem_pool()` but never allocates from it (`amoe-moep-rubin-r1/bugs/rubin-l-empty-smem-pool-20261129`); same
+  family as the `numsim_cta_shared_backing` build error. kcoral memcheck on one full-size MoE prefill G2 launch also hits the
+  300 s deadline and returns `HTTP 504` with no report (`amoe-moep-norubin-r2/bugs/moep-memcheck-timeout-e11`); same as the
+  initcheck deadline above.
