@@ -463,3 +463,14 @@ All three found and written up by the agents, with repros in their worktrees und
 - #18 (Racecheck and atomics): `retired_records_unobserved` at `red.relaxed.gpu.global.add.f32` output reductions, with
   a TMA gather + shared transpose, gives `incomplete` (`amoe-moep-norubin-r1/bugs/moe-prefill-race-retirement`).
 - #13 (IKET response size): hit again by `amoe-moed-norubin-r2` and `amoe-moed-rubin-r2`.
+
+## 28. IKET: `cuGreenCtxCreate` fails with CUDA_ERROR_NOT_SUPPORTED (801) under the tracker — open, Rubin-relevant
+
+- Found by `amoe-moed-norubin-r2` (astra, 2026-11-29 ~09:54 UTC; `bugs/moed-r3-iket-green-context/` with repro.py,
+  repro_default.py, control/iket logs and NCU logs).
+- A locality-domain green context (`CU_DEV_SM_RESOURCE_GROUP_LOCALITY_DOMAIN_ID` SM split, then `cuGreenCtxCreate`) is
+  created and destroyed fine in a normal kcoral request. Under `kcoral_iket.py ... profile` the same call returns 801, also
+  with `CU_GREEN_CTX_DEFAULT_STREAM`. So any candidate that places work on a domain's SMs through a green context
+  cannot be profiled with IKET. Expected: support green contexts, or report that they are unsupported.
+- #17 addendum: NCU replay/launch failures on sm_107 keep piling up. The astra runs filed about 10 more NCU reports
+  this session (`*-ncu*` under amoe-*/worktree/bugs/).
