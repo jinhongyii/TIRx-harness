@@ -563,3 +563,5 @@ All three found and written up by the agents, with repros in their worktrees und
 - Synccheck/Racecheck require an optional host TensorMap that the kernel never uses to be encoded. Otherwise the two
   specializations get different verdicts (`amoe-moed-rubin-r1/bugs/unused-tensormap-bb529593`,
   `amoe-moep-rubin-r1/bugs/rubin-r-unused-tensormap`).
+- (2026-11-29 22:47) NumSim comparison: `ComparisonSpec(equal_nan=True)` does not treat matching FP8 E4M3 NaNs (byte 0x7f) as
+  equal and reports `mismatch actual=nan expected=nan` (`amoe-moep-norubin-r2/bugs/x21-numsim-fp8-nan`).
