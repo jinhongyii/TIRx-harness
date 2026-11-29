@@ -505,3 +505,11 @@ All three found and written up by the agents, with repros in their worktrees und
   three stages, and #17 (NCU replay pass 2 `LaunchFailed`). #18: `signal_write_not_recorded` on v4 fp32 atomic output
   reductions when one CTA runs several tiles, with 386 coverage findings (`amoe-moep-rubin-r1/bugs/rubin-next-20261129d-tools`).
   #28 reproduced independently by `amoe-moep-norubin-r2/bugs/iket-green-context-row-spectrum`.
+- (2026-11-29 13:47) The TIRx-lite PTX table has no `ld.global.v8.b32.proxy::readonly` (the 256-bit read-only load
+  that PTX 9.4 adds for sm_107), so the kernel fails at trace time (`amoe-moed-norubin-r1/bugs/moe-decode-r11-readonly-gap`).
+  The scalar `.proxy::readonly` forms work.
+- kcoral `kcoral_compute_sanitizer.py --tool initcheck` on two full T=11948 MoE executions hits the wrapper's default
+  300 s deadline. It returns only `HTTP 504` with no partial diagnostics; memcheck finishes on the same script
+  (`amoe-moep-rubin-r2/bugs/kcoral-initcheck-moe-slices`).
+- #18 again: `signal_write_not_recorded` on `red.global.v4.f32.add` in a locality-column scheduler (two CTAs, several work
+  items) (`amoe-moep-rubin-r2/bugs/moe-prefill-r3-locality-racecheck`). #28 reproduced a third time (`amoe-moed-norubin-r2/bugs/moed-r8-iket-locality`).
