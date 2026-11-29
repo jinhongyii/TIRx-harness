@@ -540,3 +540,14 @@ All three found and written up by the agents, with repros in their worktrees und
   family as the `numsim_cta_shared_backing` build error. kcoral memcheck on one full-size MoE prefill G2 launch also hits the
   300 s deadline and returns `HTTP 504` with no report (`amoe-moep-norubin-r2/bugs/moep-memcheck-timeout-e11`); same as the
   initcheck deadline above.
+
+## 33. Synccheck/Racecheck/NumSim reject `redux.sync` with disjoint subgroup membermasks — open (false positive)
+
+- Found by `amoe-moed-rubin-r1` (astra, 2026-11-29 ~17:00 UTC; `bugs/masked-redux-decode-owner-685236a0/` with check.py,
+  cpu.log, gpu.log and report.json).
+- One warp runs `redux.sync.max.f32` with four disjoint 8-lane masks (`0x11111111 << (lane % 4)`). PTX §9.7.15.13 only
+  requires agreement within each membermask. The CPU tools report `warp_collective_divergence` and say `redux.sync`
+  requires all 32 lanes. The same kernel compiles and gives the exact expected values (28 + lane % 4) on VR200.
+- Related frontend gap (`amoe-moep-norubin-r1/bugs/moe-prefill-ab-host-alias`): a host-declared global alias used as a
+  `cp.async.bulk` source gives `incomplete` (`buffer:v: has no declared physical view`) before execution. Simpler
+  synchronous and standalone async alias controls are clean.
