@@ -420,3 +420,46 @@ All three found and written up by the agents, with repros in their worktrees und
 - Impact: every Rubin fp8 MLA kernel that uses dense K=64 (both MLA norubin prefill runs and the decode run) is
   uncheckable as shipped. Together with #19, the main two Rubin MMA features (576-column TMEM, K=64 FP8) cannot be
   race- or sync-checked.
+
+## 25. NumSim: `prim.exp2(float32)` is unregistered, so Synccheck/Racecheck return incomplete — open
+
+- Found by `amoe-moep-rubin-r1` (astra, 2026-11-29 ~06:50 UTC; `bugs/numsim-exp2-unregistered/` with repro.py and output.txt);
+  `amoe-moep-rubin-r2` filed the same (`bugs/moe-prefill-checker-exp2/`).
+- A kernel using the generic `exp2` intrinsic gets `incomplete` from both checkers:
+  `unregistered raw call (no NumSim classifier registration)`. Writing it as PTX `ex2.approx.ftz.f32` avoids it.
+  The intrinsic has no side effects, so the checkers should model it (or at least skip it) and go on checking.
+
+## 26. NumSim: scalar FP8 store (cast + 8-bit store) is not modeled — open
+
+- Found by `amoe-moed-norubin-r2` (astra, 2026-11-29; `bugs/numsim-fp8-scalar-reinterpret/`);
+  `amoe-moed-rubin-r2` filed the same (`bugs/moe_decode_scalar_fp8_reinterpret/`).
+- A legal scalar E4M3 cast followed by an 8-bit store makes both checkers return INCOMPLETE during frontend lowering:
+  `raw payload reinterpret is not modeled for scalar low-precision/storage-only dtype`.
+  The packed e4m3x2/x4 conversions are modeled; the scalar form is not.
+
+## 27. Synccheck: misaligned mbarrier gives `incomplete` instead of an alignment error — usability
+
+- Found by `amoe-moed-rubin-r2` (`bugs/moe_decode_mbarrier_alignment/`); `amoe-moep-norubin-r1` also hit it
+  (`bugs/moe-prefill-barrier-alignment/`).
+- A uint64 mbarrier placed right after a 4-byte shared allocation (no `align=8`) yields
+  `incomplete: byte offset 4 is not a multiple of the 8-byte element` at frontend translation.
+- This is a real kernel bug, so the checker should report it as an error (with the allocation site), not as missing evidence.
+
+## Addenda from the astra MoE runs (amoe-*, 2026-11-29)
+
+- #24 (dense K=64 f8f6f4 descriptor rejected): independently re-found by four astra runs
+  (`amoe-moed-rubin-r1/bugs/rubin-k64-checker`, `amoe-moed-rubin-r2/bugs/moe_decode_rubin_k64`,
+  `amoe-moep-norubin-r1/bugs/moe-prefill-rubin-k64`, `amoe-moep-norubin-r2/bugs/rubin-fp8-k64`).
+  Every Rubin fp8 MoE GEMM that uses K=64 is uncheckable as shipped.
+- #16 (shared memory above 256 KiB): exact message is `shared-memory virtual address span 296960 exceeds the 18-bit
+  descriptor address space` (`amoe-moed-rubin-r2/bugs/moe_decode_rubin_15bit_smem`, `amoe-moed-norubin-r1/bugs/moe-rubin-smem-checker`,
+  `amoe-moep-norubin-r1/bugs/moe-prefill-rubin-shared-address`). The checkers model the sm_100 18-bit descriptor
+  address space, not sm_107's 15-bit start address in 16-byte units (327 KiB per block).
+- #17 (NCU): `ncu --set full` on an sm_107 FP8 TMA-gather pipeline reports driver `LaunchFailed` after two passes and
+  kills the application; application replay also fails. The same kernel runs clean under memcheck
+  (`amoe-moep-rubin-r1/bugs/ncu-sm107-full-launch-failure`; also `amoe-moep-rubin-r2/bugs/moe-prefill-ncu-launch`,
+  `amoe-moep-norubin-r1/bugs/moe-prefill-ncu-replay`, `amoe-moep-norubin-r2/bugs/ncu-k64-replay`,
+  `amoe-moed-rubin-r1/bugs/rubin-tma-ncu`).
+- #18 (Racecheck and atomics): `retired_records_unobserved` at `red.relaxed.gpu.global.add.f32` output reductions, with
+  a TMA gather + shared transpose, gives `incomplete` (`amoe-moep-norubin-r1/bugs/moe-prefill-race-retirement`).
+- #13 (IKET response size): hit again by `amoe-moed-norubin-r2` and `amoe-moed-rubin-r2`.
