@@ -146,6 +146,9 @@ def _speedups(node) -> list[float]:
         for k, v in node.items():
             if "speedup" in k.lower() and isinstance(v, dict):
                 g = [float(x) for kk, x in v.items() if "geo" in kk.lower() and isinstance(x, (int, float))]
+                if not g and "geo" in k.lower():
+                    # A geomean field split by subset ({"all24": 2.9, "bf16": ..., "fp8": ...}).
+                    g = [float(x) for kk, x in v.items() if kk.lower().startswith("all") and isinstance(x, (int, float))]
                 if g:
                     numeric[k + "_geomean"] = g[0]
         geo = [v for k, v in numeric.items() if "geo" in k.lower()]
