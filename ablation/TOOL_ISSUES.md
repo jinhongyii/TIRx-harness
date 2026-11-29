@@ -551,3 +551,15 @@ All three found and written up by the agents, with repros in their worktrees und
 - Related frontend gap (`amoe-moep-norubin-r1/bugs/moe-prefill-ab-host-alias`): a host-declared global alias used as a
   `cp.async.bulk` source gives `incomplete` (`buffer:v: has no declared physical view`) before execution. Simpler
   synchronous and standalone async alias controls are clean.
+
+## 34. More checker frontend/model gaps from the astra MoE runs (2026-11-29 ~20:30 UTC) — open
+
+- tcgen05 matrix descriptors with a nonzero matrix base offset (bits 49-51, defined in the PTX ISA including for 128B
+  swizzle) make Synccheck, Racecheck and NumSim fail in the shared descriptor decoder
+  (`amoe-moep-norubin-r2/bugs/nov29-o15-mma-base-offset-model`).
+- A warp that has fully returned is still made to run a later `redux` in the pre-GPU checkers, which gives a false
+  collective finding. In the repro the first warp exits and only the second warp reduces 32 ones
+  (`amoe-moed-rubin-r1/bugs/returned-warp-redux-bb529593`).
+- Synccheck/Racecheck require an optional host TensorMap that the kernel never uses to be encoded. Otherwise the two
+  specializations get different verdicts (`amoe-moed-rubin-r1/bugs/unused-tensormap-bb529593`,
+  `amoe-moep-rubin-r1/bugs/rubin-r-unused-tensormap`).
