@@ -565,3 +565,18 @@ All three found and written up by the agents, with repros in their worktrees und
   `amoe-moep-rubin-r1/bugs/rubin-r-unused-tensormap`).
 - (2026-11-29 22:47) NumSim comparison: `ComparisonSpec(equal_nan=True)` does not treat matching FP8 E4M3 NaNs (byte 0x7f) as
   equal and reports `mismatch actual=nan expected=nan` (`amoe-moep-norubin-r2/bugs/x21-numsim-fp8-nan`).
+
+## 35. Synccheck/Racecheck missed a real mbarrier phase-reuse race on the original schedule — open (false negative)
+
+- Found by `amoe-moep-norubin-r2` (astra, 2026-11-30 ~04:20 UTC; `bugs/nov30-opt-d91-phase-reuse/` with REPORT.md, repro.py
+  and original/reduced/minimal logs).
+- The G2 candidate had four independently progressing output producers sharing three circular buffers. A later producer
+  can see the old parity of an empty barrier and overtake the intended producer. On the original exact inputs, Synccheck
+  returned CLEAN and earlier Racecheck boundary cases were CLEAN. NumSim deadlocked with its default policy (8 workers,
+  loop quantum 64) but passed with 1 worker and quantum 1.
+- With a legal delay injected into the last consumer of the reduced repro, Synccheck does report
+  `mbarrier_prior_generation_consumption_not_happens_before`. Without the delay it returns clean. So the checkers only
+  explore the schedule given by the concrete inputs and miss interleavings that need a different timing. The agent found
+  the bug only because NumSim deadlocked. The unsafe version was never launched or admitted.
+- Separate gap: TMA `tile::scatter4` stores make Synccheck/Racecheck return `incomplete` and NumSim raise
+  `UnsupportedTIRxError` (`amoe-moep-rubin-r2/bugs/moe-prefill-r80-9c21e7-scatter4`).
