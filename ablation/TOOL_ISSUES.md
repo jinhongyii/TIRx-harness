@@ -624,3 +624,7 @@ All three found and written up by the agents, with repros in their worktrees und
 - `amla-mlap-norubin-r2/bugs/synccheck-reinit-yli22dr3`: one persistent CTA invalidates and re-initializes mbarriers
   between two query tokens (Q=2/3, K=192). Synccheck gave no verdict after 8–11 minutes, still CPU-active, and had to be
   killed. Racecheck is clean. Expected: a bounded clean/error/incomplete verdict (cf. #29).
+- (2026-11-30 17:08, #27-style usability) An invalid dense BF16 `tcgen05.mma` descriptor (bit 29 set; only FP8 has a
+  K64 mode) gives `incomplete` from Synccheck/Racecheck and `UnsupportedTIRxError` from NumSim, instead of an error that
+  names the reserved field (`amla-mlap-norubin-r2/bugs/invalid-mma-descriptor-verdict-qjqY08`). The tools refuse to
+  certify the kernel, which is correct, but the diagnosis is uninformative.
