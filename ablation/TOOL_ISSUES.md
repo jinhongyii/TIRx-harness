@@ -588,3 +588,15 @@ All three found and written up by the agents, with repros in their worktrees und
   (`amla-mlap-rubin-r2/bugs/numsim-ws-descriptor`).
 - NumSim `run_case` fails before simulating a passing TMA-gather4 sparse-attention kernel, because it cannot resolve
   buffer-derived dimensions in a host TensorMap (`amla-mlad-norubin-r1/bugs/numsim-tma-symbolic-pool`).
+
+## 37. Checkers pass programs that fail on VR200: collector::b illegal instruction, mixed f16x2.bf16x2 mul — open (false negatives)
+
+- `amla-mlad-norubin-r2/bugs/rubin_collector_b_model_gap` (astra, 2026-11-30 ~10:00 UTC): a single-CTA M64 N256 K16 BF16
+  MMA with transposed B and `collector::a::discard` + `collector::b::fill/lastuse`. Synccheck and Racecheck are clean, but
+  on VR200 Compute Sanitizer reports `Illegal instruction` at the `UTCHMMA ... .B_KEEP` SASS, then CUDA error 715. The same
+  kernel with USE_COLLECTOR=0 passes. Either collector::b has a hardware/ISA restriction for this shape or layout (e.g.
+  transposed B, K16) that the checkers do not model, or the backend emits a bad instruction. Not yet determined.
+- `amla-mlap-rubin-r1/bugs/mla-mixed-mul-conversion`: `mul.f16x2.f16x2.bf16x2` with BF16 0.25 and FP16 1.0. NumSim
+  gives FP16 0.25, while VR200 (CUDA 13.2) gives a different value (~1.6). Either NumSim models the mixed-format
+  operand wrongly or the backend lowers it differently. In the real kernel this caused BF16 attention RMS error ~5.25
+  while NumSim was clean. The agent's workaround widens the BF16 bits to FP32 and converts with `cvt.rn.f16x2.f32`.
