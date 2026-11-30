@@ -580,3 +580,11 @@ All three found and written up by the agents, with repros in their worktrees und
   the bug only because NumSim deadlocked. The unsafe version was never launched or admitted.
 - Separate gap: TMA `tile::scatter4` stores make Synccheck/Racecheck return `incomplete` and NumSim raise
   `UnsupportedTIRxError` (`amoe-moep-rubin-r2/bugs/moe-prefill-r80-9c21e7-scatter4`).
+
+## 36. Checker frontend gaps from the astra MLA runs (2026-11-30) — open
+
+- Synccheck returns INCOMPLETE at `encode_instr_descriptor(M=32, N=256, K=32, kind=f8f6f4)`, a shape that PTX allows
+  for weight-stationary (`.ws`) MMA. It rejects the shape before looking at how the MMA is used
+  (`amla-mlap-rubin-r2/bugs/numsim-ws-descriptor`).
+- NumSim `run_case` fails before simulating a passing TMA-gather4 sparse-attention kernel, because it cannot resolve
+  buffer-derived dimensions in a host TensorMap (`amla-mlad-norubin-r1/bugs/numsim-tma-symbolic-pool`).
