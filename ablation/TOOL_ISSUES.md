@@ -600,3 +600,13 @@ All three found and written up by the agents, with repros in their worktrees und
   gives FP16 0.25, while VR200 (CUDA 13.2) gives a different value (~1.6). Either NumSim models the mixed-format
   operand wrongly or the backend lowers it differently. In the real kernel this caused BF16 attention RMS error ~5.25
   while NumSim was clean. The agent's workaround widens the BF16 bits to FP32 and converts with `cvt.rn.f16x2.f32`.
+
+## 38. Checkers accept an M64 TMEM MMA whose A and D lane alignments differ; VR200 faults — open (false negative)
+
+- Found independently by `amla-mlad-rubin-r2` (`bugs/mla-tmem-lane-alignment`) and `amla-mlap-norubin-r1`
+  (`bugs/mla-r5-tmem-alignment`), 2026-11-30 ~10:30 UTC.
+- A non-warp-specialized M64 `tcgen05.mma` with A in TMEM in the upper 16 lanes of each 32-lane group and D in the lower
+  16 lanes (or A at row 0, D at row 16). Synccheck, Racecheck and NumSim all report CLEAN. The GPU fails with
+  `CUDA_ERROR_MISALIGNED_ADDRESS` (716); the matching-alignment control runs. The PTX ISA tensor-memory layouts require
+  matching A/D lane alignment for the half-lane layouts. The checkers should reject the pairing or report missing
+  coverage.
