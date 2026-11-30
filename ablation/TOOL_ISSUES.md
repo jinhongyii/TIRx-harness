@@ -628,3 +628,9 @@ All three found and written up by the agents, with repros in their worktrees und
   K64 mode) gives `incomplete` from Synccheck/Racecheck and `UnsupportedTIRxError` from NumSim, instead of an error that
   names the reserved field (`amla-mlap-norubin-r2/bugs/invalid-mma-descriptor-verdict-qjqY08`). The tools refuse to
   certify the kernel, which is correct, but the diagnosis is uninformative.
+- (2026-11-30 18:08) CPU Racecheck and device Compute Sanitizer racecheck disagree on transitive TMA-barrier publication.
+  Producer stores, then `bar.sync(2,64)`, then thread 0 arrives on the TMA mbarrier, then consumers wait on it. CPU
+  Racecheck says CLEAN; device racecheck reports four potential RAW hazards, though the output is correct. When every
+  producer arrives on the barrier directly, both tools are clean. Which tool is right is not settled; per the PTX memory
+  model the transitive chain should be ordered (`amla-mlap-norubin-r2/bugs/tma-publication-disagreement-20261130-a`).
+  #30 again: `cooperative=True` is unsupported (`amla-mlad-rubin-r1/bugs/cooperative-launch-iX8MTBU2`).
