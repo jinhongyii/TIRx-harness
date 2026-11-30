@@ -613,3 +613,14 @@ All three found and written up by the agents, with repros in their worktrees und
 - (2026-11-30 12:08) Racecheck false positive: `alias_stale_read` after a completed DSMEM bulk copy overwrites reused
   shared memory. The same repro gives exact output and zero hazards under device Compute Sanitizer racecheck. It caused
   eight review-level findings in a six-CTA FP8 attention check (`amla-mlad-rubin-r2/bugs/mla-dsm-alias-mglsxh`).
+
+## 39. ptxas ICE on a uniform-scale Rubin scaled convert; Synccheck hangs on mbarrier re-initialization — open
+
+- `amla-mlad-rubin-r1/bugs/tirx-scaled-cvt-uniform-b2XnlDoS` (2026-11-30 ~15:20 UTC):
+  `cvt.rn.satfinite.scaled::n1::ue8m0.e4m3x2.f32` with a uniform scale crashes the provisioned ptxas on kcoral sm_107a
+  (`ptxas fatal : (C7907) Internal compiler error`). A literal scale and a per-thread shared load of the same constant
+  both crash; a lane-varying scale (119 + tid % 2) or a global load of varying scales compiles and matches Torch.
+  Synccheck/Racecheck/NumSim are clean on the failing candidate (they do not cover compiler lowering).
+- `amla-mlap-norubin-r2/bugs/synccheck-reinit-yli22dr3`: one persistent CTA invalidates and re-initializes mbarriers
+  between two query tokens (Q=2/3, K=192). Synccheck gave no verdict after 8–11 minutes, still CPU-active, and had to be
+  killed. Racecheck is clean. Expected: a bounded clean/error/incomplete verdict (cf. #29).
