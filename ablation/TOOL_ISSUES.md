@@ -610,3 +610,6 @@ All three found and written up by the agents, with repros in their worktrees und
   `CUDA_ERROR_MISALIGNED_ADDRESS` (716); the matching-alignment control runs. The PTX ISA tensor-memory layouts require
   matching A/D lane alignment for the half-lane layouts. The checkers should reject the pairing or report missing
   coverage.
+- (2026-11-30 12:08) Racecheck false positive: `alias_stale_read` after a completed DSMEM bulk copy overwrites reused
+  shared memory. The same repro gives exact output and zero hazards under device Compute Sanitizer racecheck. It caused
+  eight review-level findings in a six-CTA FP8 attention check (`amla-mlad-rubin-r2/bugs/mla-dsm-alias-mglsxh`).
