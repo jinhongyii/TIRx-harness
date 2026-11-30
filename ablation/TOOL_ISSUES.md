@@ -634,3 +634,10 @@ All three found and written up by the agents, with repros in their worktrees und
   producer arrives on the barrier directly, both tools are clean. Which tool is right is not settled; per the PTX memory
   model the transitive chain should be ordered (`amla-mlap-norubin-r2/bugs/tma-publication-disagreement-20261130-a`).
   #30 again: `cooperative=True` is unsupported (`amla-mlad-rubin-r1/bugs/cooperative-launch-iX8MTBU2`).
+- (2026-11-30 21:08, #37 addendum: mixed-format mul root cause narrowed) `amla-mlap-norubin-r2/bugs/mixed-bf16-mul-constant-sm107-px5e`:
+  `mul.bf16x2.bf16x2.f16x2` of BF16 ones (0x3f803f80) with a constant FP16 one (0x3c003c00) returns the raw FP16 bits
+  0x3c003c00 on VR200; NumSim gives the correct 0x3f803f80. When the same BF16 one is loaded from a global input, the GPU
+  is correct, so constant propagation in the toolchain (ptxas/NVVM) is the likely cause; the generated PTX keeps the
+  mixed `mul` syntax. In the real kernel every element of both BF16 rows failed (RMS ~0.99) while NumSim, Synccheck and
+  Racecheck were clean. #39 again: Synccheck had no verdict after ~4–8 minutes on a persistent kernel that re-initializes
+  barriers and exclusive TMEM per work item (`bugs/synccheck-nested-resource-lifetimes-px5e`).
