@@ -695,3 +695,14 @@ All three found and written up by the agents, with repros in their worktrees und
   points out that PTX ISA 9.4 Table 49 has a 15-bit start-address field in 16 B units, while the
   `matrix-descriptor-encode` formula in the manual still masks to 18 bits. The NCU LaunchFailed report from the same
   run (`bugs/ncu-launchfailed-mla-kernel/`) is a duplicate of #10.
+- (2026-12-01 19:05) Two more from `rnok-moed-nokern-r1`:
+  - **NumSim rejects `mov_sreg(32, ..., ty="uint32")`** (`bugs/numsim-mov-sreg-uint32-incomplete/`).
+    - Error: "Call(tirx.cuda.mov_sreg(int32, )->uint32): result must be int32 or int64", so Synccheck/Racecheck
+      return `incomplete`.
+    - The same read typed int32 is clean. It hits `%locality_domain_id` and `%lanemask_lt` reads.
+    - Workaround: the verification adapter retypes those reads to int32.
+  - **Racecheck reports a false `data_race` (ERROR) for spin-wait polls** (`bugs/racecheck-polling-false-positive/`).
+    - It flags a poll that reads a flag before another CTA publishes it, for `red.release.gpu` / `ld.acquire.gpu`
+      and for `st.relaxed.gpu` / `ld.relaxed.gpu`. Under the PTX memory model, morally strong accesses to the same
+      location do not race.
+    - Seen on the committed frontier v42 routing-barrier counter (T=14, 4 CTAs). Related to #31.
