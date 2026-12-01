@@ -656,3 +656,6 @@ All three found and written up by the agents, with repros in their worktrees und
     and Racecheck, but NVRTC fails with an undefined `v_ptr_*` identifier. TIRx-lite should reject the out-of-scope use at
     construction or hoist the storage. CPU-model success does not imply the code compiles
     (`amla-mlad-norubin-r2/bugs/tirx-lite-cross-branch-local-9587faeb`).
+- (2026-12-01 09:05, #10 addendum) Still open in the nokern runs: `rnok-mlap-nokern-r1` got `==ERROR== LaunchFailed`
+  (grid shown as (0,0,0), all metrics NaN) from `kcoral_ncu.py` for its MLA kernel, a small test kernel and an MMA
+  microbenchmark. The agent concluded "NCU is unavailable for TIRx kernels" and fell back to IKET and microbenchmarks.
