@@ -641,3 +641,10 @@ All three found and written up by the agents, with repros in their worktrees und
   mixed `mul` syntax. In the real kernel every element of both BF16 rows failed (RMS ~0.99) while NumSim, Synccheck and
   Racecheck were clean. #39 again: Synccheck had no verdict after ~4–8 minutes on a persistent kernel that re-initializes
   barriers and exclusive TMEM per work item (`bugs/synccheck-nested-resource-lifetimes-px5e`).
+- (2026-12-01 01:08, #37 addendum) Fourth independent hit: `amla-mlad-norubin-r2/bugs/mla-packed-conversion-a7f3`.
+  `mul.f16x2.f16x2.bf16x2` with an FP16 multiplicand of 1.0, used as a BF16->FP16 conversion, returns the original BF16
+  bit pattern (0xbe803e80) on VR200 instead of the converted FP16 value (0xb4003400). NumSim and PTX 9.4 semantics agree
+  on the converted value. Across the four reports the pattern is the same: a mixed-format multiply by a constant one is
+  probably simplified to "return the input bits", which drops the format conversion. This looks like a ptxas
+  multiply-by-one folding bug. Workaround used by the agents: `add.rn.f32x2.bf16x2.f32x2` with zero, then
+  `cvt.rn.f16x2.f32`.
