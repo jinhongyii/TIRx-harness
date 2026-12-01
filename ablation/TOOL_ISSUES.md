@@ -659,3 +659,12 @@ All three found and written up by the agents, with repros in their worktrees und
 - (2026-12-01 09:05, #10 addendum) Still open in the nokern runs: `rnok-mlap-nokern-r1` got `==ERROR== LaunchFailed`
   (grid shown as (0,0,0), all metrics NaN) from `kcoral_ncu.py` for its MLA kernel, a small test kernel and an MMA
   microbenchmark. The agent concluded "NCU is unavailable for TIRx kernels" and fell back to IKET and microbenchmarks.
+- (2026-12-01 10:05, #10 addendum) `rnok-moep-nokern-r1` narrowed the NCU failure down
+  (`bugs/ncu-tmem-kernel-launch-failure/`). Kernels that do not allocate TMEM profile fine (the MoE routing kernel
+  reports 31.46 us SOL). Every kernel with `tcgen05.alloc` fails with `Launch failed (error = 1)` in the SW/LOP
+  counter passes, exit code 9 under kernel replay and 1 under application replay. That includes a 1-CTA FP8 MMA
+  microbenchmark with a 512-column TMEM allocation and about 48 KB of dynamic smem, so the trigger looks like TMEM,
+  not only the >48 KB dynamic smem limit in #10.
+- (2026-12-01 09:15) banned-paths hook false positive: in `rnok-moep-nokern-r1` a Bash heredoc that wrote a bug report
+  was blocked with "tool=Bash references 'ablation'". The `ablation/**` ban matches the bare word in command text,
+  not only real paths.
