@@ -706,3 +706,9 @@ All three found and written up by the agents, with repros in their worktrees und
       and for `st.relaxed.gpu` / `ld.relaxed.gpu`. Under the PTX memory model, morally strong accesses to the same
       location do not race.
     - Seen on the committed frontier v42 routing-barrier counter (T=14, 4 CTAs). Related to #31.
+- (2026-12-01 20:05) **TIRx codegen: duplicate `wait_until` helpers** (`rnok-moed-nokern-r2/bugs/wait-until-backoff-duplicate-helper/`).
+  - Trigger: two `txl.cuda.wait_until` calls on gpu-scope int32 global words, one without and one with
+    `backoff_ns=128`.
+  - Result: the generated CUDA defines `tvm_builtin_cuda_wait_until_relaxed_gpu_global_s32_acquire` twice, and
+    NVRTC fails with "has already been defined".
+  - Fix: the helper name should include the backoff, or the backoff should be passed as an argument.
