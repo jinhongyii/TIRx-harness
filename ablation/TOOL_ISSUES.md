@@ -712,3 +712,12 @@ All three found and written up by the agents, with repros in their worktrees und
   - Result: the generated CUDA defines `tvm_builtin_cuda_wait_until_relaxed_gpu_global_s32_acquire` twice, and
     NVRTC fails with "has already been defined".
   - Fix: the helper name should include the backoff, or the backoff should be passed as an argument.
+- (2026-12-01 22:05, banned-paths hook addendum) Two more false positives in the nokern runs.
+  - `rnok-mlad-nokern-r2` (21:54): an IKET command that `cd`s into `.local/tmp/r10` and calls
+    `../../../.venv/bin/python` was blocked with "references '/localhome/local-hongyij/worktrees/ablation-rubin'". The
+    hook resolves relative paths to absolute ones, and the run's own worktree path contains `ablation-rubin`, so the
+    `ablation/**` ban fires on legitimate in-run paths.
+  - `rnok-mlap-nokern-r1` (21:58): `find . -not -path "./ablation/*"` (an exclusion) was blocked for the bare word.
+  - Fix: match bans against path components relative to the run's worktree root, not against substrings of resolved
+    absolute paths or command text.
+  - The new NCU report `rnok-moed-nokern-r2/bugs/ncu-launchfailed-persistent-moe/` duplicates #10.
