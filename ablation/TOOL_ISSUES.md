@@ -648,3 +648,11 @@ All three found and written up by the agents, with repros in their worktrees und
   probably simplified to "return the input bits", which drops the format conversion. This looks like a ptxas
   multiply-by-one folding bug. Workaround used by the agents: `add.rn.f32x2.bf16x2.f32x2` with zero, then
   `cvt.rn.f16x2.f32`.
+- (2026-12-01 05:08) Two more from the astra MLA runs:
+  - Synccheck/Racecheck return `incomplete` for raw 32-bit PTX loads/stores through a shared allocation annotated
+    `float8_e5m2`, even though only the byte address is used. The same kernel with `uint8` storage is clean
+    (`amla-mlap-rubin-r2/bugs/mla_e5m2_shared_pointer_20261201`).
+  - TIRx-lite codegen: a local allocation used in sibling conditional branches passes IR validation, NumSim, Synccheck
+    and Racecheck, but NVRTC fails with an undefined `v_ptr_*` identifier. TIRx-lite should reject the out-of-scope use at
+    construction or hoist the storage. CPU-model success does not imply the code compiles
+    (`amla-mlad-norubin-r2/bugs/tirx-lite-cross-branch-local-9587faeb`).
