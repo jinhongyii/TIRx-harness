@@ -15,6 +15,8 @@ CELLS: dict[str, tuple[str, str]] = {
     # Rubin study (SM107): the full cell with and without skills/tirx-wiki/rubin.
     "rubin": ("_rubin", "ablation_rubin"),
     "norubin": ("_rubin", "ablation_no_rubin"),
+    # norubin without the tirx-kernels Rubin reference kernels (PTX ISA only).
+    "nokern": ("_rubin", "ablation_no_rubin_kernels"),
 }
 TASKS = (
     "kda_forward",

@@ -93,7 +93,7 @@ pitfalls, and runnable checked kernels. Read it early.
 def rubin_note(cell: str) -> str:
     """The Rubin paragraph appended to a Rubin-study run's prompt ('' for other cells)."""
 
-    if cell not in ("rubin", "norubin"):
+    if cell not in ("rubin", "norubin", "nokern"):
         return ""
     return RUBIN_FEATURES + (RUBIN_WIKI_POINTER if cell == "rubin" else "")
 
@@ -134,7 +134,7 @@ def _init_one(task: str, cell: str, name: str, remote: str) -> str:
     prompt = RUNS / name / "PROMPT.md"
     if result.returncode == 0 and prompt.is_file():
         prompt.write_text(prompt.read_text().rstrip("\n") + "\n" + rubin_note(cell) + TEMP_RULE)
-        if CELLS[cell][1] == "ablation_no_rubin":
+        if CELLS[cell][1] in ("ablation_no_rubin", "ablation_no_rubin_kernels"):
             _drop_rubin_link(RUNS / name / "worktree")
     return f"{name}: init exit {result.returncode} (log {log})"
 

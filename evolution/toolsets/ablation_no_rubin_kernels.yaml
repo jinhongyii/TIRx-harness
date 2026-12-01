@@ -1,0 +1,27 @@
+name: ablation_no_rubin_kernels
+# Rubin ablation, without-knowledge cell that also lacks the Rubin reference kernels:
+# no skills/tirx-wiki/rubin and no tirx-kernels *_rubin / *_sm107 sources, sketches,
+# bench configs or tests. PTX ISA, the CUDA guide and tvm_tirx stay available.
+skills:
+  - KernelWiki
+  - ncu-report-skill
+  - tirx-wiki
+  - tirx-debug-kernel
+  - tirx-profile-kernel
+banned_paths:
+  - tools/tests/**
+  - ablation/**
+  - .claude/skills/tirx-wiki/rubin/**
+  - tirx-kernels/tirx_kernels/ported/flashinfer/gemm/bmm_fp8_rubin.py
+  - tirx-kernels/tirx_kernels/ported/flashinfer/gemm/grouped_gemm_masked_rubin.py
+  - tirx-kernels/tirx_kernels/ported/flashinfer/gemm/dense_blockscaled_gemm_sm107.py
+  - tirx-kernels/tirx_kernels/ported/flashinfer/fused_moe/blockscaled_contiguous_gather_grouped_gemm_swiglu_fusion_rubin.py
+  - tirx-kernels/tirx_kernels/bench_suite/config/ported/flashinfer/gemm/bmm_fp8_rubin.yaml
+  - tirx-kernels/tirx_kernels/bench_suite/config/ported/flashinfer/gemm/grouped_gemm_masked_rubin.yaml
+  - tirx-kernels/tirx_kernels/bench_suite/config/ported/flashinfer/gemm/dense_blockscaled_gemm_sm107.yaml
+  - tirx-kernels/tirx_kernels/bench_suite/config/ported/flashinfer/fused_moe/blockscaled_contiguous_gather_grouped_gemm_swiglu_fusion_rubin.yaml
+  - tirx-kernels/.agents/sketch/bmm_fp8_rubin.md
+  - tirx-kernels/.agents/sketch/grouped_gemm_masked_rubin.md
+  - tirx-kernels/.agents/sketch/flashinfer/gemm/dense_blockscaled_gemm_sm107.md
+  - tirx-kernels/.agents/sketch/blockscaled_contiguous_gather_grouped_gemm_swiglu_fusion_rubin.md
+  - tirx-kernels/tests/test_rubin_fp4_descriptor.py
