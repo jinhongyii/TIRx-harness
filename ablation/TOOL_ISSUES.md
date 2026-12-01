@@ -688,3 +688,10 @@ All three found and written up by the agents, with repros in their worktrees und
   - **NumSim has no classifier for `prim.tanh`** (`txl.tanh` -> libdevice `tanhf`): `unregistered raw call`, so
     Synccheck/Racecheck return `incomplete` (`rnok-moed-nokern-r2/bugs/numsim-prim-tanh/`). Same family as the
     exp2 gap in #25.
+- (2026-12-01 16:05, #16 addendum) Hit again by `rnok-mlad-nokern-r1` (`bugs/numsim-smem-256k-incomplete/`, self-contained
+  repro with no MMA). Synccheck/Racecheck return `incomplete` ("shared-memory virtual address span 307200 exceeds the
+  18-bit descriptor address space") for any kernel above 256 KB of dynamic smem, even one that never builds a
+  descriptor. The same trivial kernel is clean at 200 KB. That blocks checking its K=1152 bf16 plan at 300 KB. The run
+  points out that PTX ISA 9.4 Table 49 has a 15-bit start-address field in 16 B units, while the
+  `matrix-descriptor-encode` formula in the manual still masks to 18 bits. The NCU LaunchFailed report from the same
+  run (`bugs/ncu-launchfailed-mla-kernel/`) is a duplicate of #10.
