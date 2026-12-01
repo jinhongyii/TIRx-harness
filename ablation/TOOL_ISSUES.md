@@ -668,3 +668,23 @@ All three found and written up by the agents, with repros in their worktrees und
 - (2026-12-01 09:15) banned-paths hook false positive: in `rnok-moep-nokern-r1` a Bash heredoc that wrote a bug report
   was blocked with "tool=Bash references 'ablation'". The `ablation/**` ban matches the bare word in command text,
   not only real paths.
+- (2026-12-01 12:05) Reports from the nokern runs:
+  - **#19 and #24 hit again** in `rnok-mlap-nokern-r2/bugs/synccheck-sm107-tmem576-k64/`. A 576-column exclusive
+    alloc is rejected with `tcgen_invalid_columns` (`TMEM_COLUMN_CAPACITY = 512` in `src/tcgen.rs`), and the K=64
+    e4m3 idesc (bit 29) gets "raw f8f6f4 tcgen05.mma descriptor must encode dense F32/E4M3/E4M3".
+    - New defect C: a K-major SWIZZLE_NONE SMEM descriptor with LBO = SBO = 0 is rejected ("non-swizzled raw TCGEN
+      descriptor needs nonzero LDO for multiple 128-bit columns"). Every core matrix then aliases the same
+      128 B, which the kernel uses as an all-ones B operand for a row-sum MMA. It is legal and correct on the GPU.
+  - **Racecheck `incomplete` (`signal_write_not_recorded`)** (`rnok-moed-nokern-r2/bugs/racecheck-relaxed-store-after-bulk-reduce/`).
+    - Pattern: `st.relaxed.gpu.global.v4.f32` resets words that other CTAs had added into with
+      `cp.reduce.async.bulk ... add.f32`. Those adds were published through `wait_group 0`,
+      `fence.proxy.async.global` and an `atom.acq_rel.gpu` counter.
+    - 160 findings at T=9, while T=2 and Synccheck are clean.
+    - Switching the resets to weak `st.global` makes it clean.
+  - **Racecheck nondeterminism, 1 of 10 runs** (`rnok-mlap-nokern-r1/bugs/racecheck-incomplete-retired-records/`).
+    - Verdict `incomplete` with `retired_records_unobserved` on `st.global.v8.b32`.
+    - It happened only with a cold artifact cache and 4 concurrent checker processes; the other 9 runs were clean.
+    - Same family as #31.
+  - **NumSim has no classifier for `prim.tanh`** (`txl.tanh` -> libdevice `tanhf`): `unregistered raw call`, so
+    Synccheck/Racecheck return `incomplete` (`rnok-moed-nokern-r2/bugs/numsim-prim-tanh/`). Same family as the
+    exp2 gap in #25.
