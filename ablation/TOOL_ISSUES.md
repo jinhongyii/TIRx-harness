@@ -721,3 +721,8 @@ All three found and written up by the agents, with repros in their worktrees und
   - Fix: match bans against path components relative to the run's worktree root, not against substrings of resolved
     absolute paths or command text.
   - The new NCU report `rnok-moed-nokern-r2/bugs/ncu-launchfailed-persistent-moe/` duplicates #10.
+- (2026-12-02 00:05) NumSim: a `wait_until` predicate that uses `txl.reinterpret` (for example `reinterpret(ent, ty="uint64")`
+  followed by shift/mask) makes Synccheck/Racecheck return `incomplete` ("a declared wait's predicate does not model
+  Call"). The same predicate written with signed int64 shift/mask is clean.
+  Source: `rnok-moed-nokern-r2/bugs/numsim-wait-predicate-reinterpret/`, in the epoch-tagged routing-entry polls.
+  Same family as the other unregistered-call gaps (#25 exp2, tanh, mov_sreg uint32).
