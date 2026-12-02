@@ -813,3 +813,18 @@ All three found and written up by the agents, with repros in their worktrees und
     - #24 K=64: `anok-mlad-nokern-r2`, `anok-moep-nokern-r1`, `anok-moed-nokern-r2`.
     - #10 NCU LaunchFailed: 5 more reports.
     - IKET response-size limit: `anok-moep-nokern-r2`, `anok-moed-nokern-r1`.
+- (2026-12-02 12:48) Astra nokern, hour 5.
+  - **New, a miss: TIRx checkers do not flag an illegal collector::b sequence** (`anok-mlap-nokern-r1/bugs/tirx-collector-refill-dec02d/`).
+    - The kernel is an M64 BF16 PV loop that issues `collector::b::fill` again with a changed descriptor, without
+      consuming the previous fill through `lastuse`.
+    - Synccheck, Racecheck and NumSim are all clean, but the GPU traps. Compute Sanitizer points at the second
+      consecutive `UTCHMMA ... B_KEEP`.
+    - Combined with the M64 report in the #37 addendum, the collector::b rules (pairing and shape restrictions) are
+      not modeled at all.
+  - **Re-hits**:
+    - Compute Sanitizer racecheck false hazards on `cp.async.mbarrier.arrive.noinc` (same as the 2026-12-02 03:05
+      entry; `anok-moep-nokern-r1/bugs/cpasync-mbarrier-racecheck-dpvvzg/` reports 1,536 warnings on a 38-line repro).
+    - #30 NumSim dynamic grid ("launch extent is not statically known: tokens").
+    - #37 mixed-multiply NumSim disagreement (`anok-mlad-nokern-r2`, run 8).
+    - #10 NCU replay, 6 more reports.
+    - IKET response-size limit.
