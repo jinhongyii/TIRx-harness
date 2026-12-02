@@ -739,3 +739,14 @@ All three found and written up by the agents, with repros in their worktrees und
     - No verdict after 50 minutes of wall time (60+ CPU-minutes); the run was killed by its timeout. GEMM2 at the same
       geometry is clean in 9-14 s.
     - Expected: a resource limit should fail closed with `incomplete` rather than run without bound.
+- (2026-12-02 04:05) **kcoral :9001: GPU SM clock stuck at 1500 MHz since about 03:00 UTC** (max 2424 MHz).
+  - nvidia-smi on the server shows 1500 MHz on both GPUs with no `clocks_event_reasons` bit set, about 430 W, and the
+    memory clock at 4752 MHz. My own read-only query at 04:05 shows the same.
+  - Effect: kernel times went up about 1.5x, for example the MLA SWA row went from about 4.2 to 6.5 us and the
+    trtllm MLA baseline from about 17 to 24.7 us. Speedup ratios also moved, because memory-bound and compute-bound
+    phases scale differently. `rnok-mlad-nokern-r1` v59 records 3.20x "at the pool's 1500 MHz clock", while the same
+    period's v58 gave 3.16x and v58 gave 3.39x before the change.
+  - Scores recorded before and after about 03:00 are therefore not directly comparable. It looks like a clock lock or
+    power-policy change on the host, not throttling.
+  - Reported by `rnok-mlad-nokern-r2` (03:08) and `rnok-mlad-nokern-r1` / `rnok-mlap-nokern-r2` ("slow-clock GPU
+    state").
