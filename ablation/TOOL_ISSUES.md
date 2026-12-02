@@ -828,3 +828,20 @@ All three found and written up by the agents, with repros in their worktrees und
     - #37 mixed-multiply NumSim disagreement (`anok-mlad-nokern-r2`, run 8).
     - #10 NCU replay, 6 more reports.
     - IKET response-size limit.
+- (2026-12-02 13:48) Astra nokern, hour 6.
+  - **New miss: `tcgen05.mma.ws` FP8 with K=64 (idesc bit 29) traps on VR200, but every CPU checker passes it**
+    (`anok-mlap-nokern-r1/bugs/tirx-ws-k64-dec02e/`, a single-kernel repro of one M128N64 MMA).
+    - Synccheck clean, Racecheck clean (2,080 accesses), and NumSim returns the right values (all 64).
+    - On the GPU, the sanitizer reports an illegal instruction. The same kernel with MK=32 passes.
+    - So K=64 is not valid for the .ws variant, at least on this toolchain, and the checkers (which reject
+      non-ws K=64, #24) accept the ws one.
+  - **#39 hit again**: ptxas C7907 ICE on `cvt.rn.satfinite.scaled::n1::ue8m0.e4m3x2.f32` with a constant scale byte
+    (`anok-mlad-nokern-r1/bugs/rubin-scaled-cvt-c7907-dec02e/`).
+  - **Re-hits**:
+    - #24 K=64: `anok-moep-nokern-r1`, `anok-mlad-nokern-r2`.
+    - #37 mixed multiply: `anok-mlad-nokern-r2`, runs 9 and 10.
+    - #30 NumSim runtime grid: `anok-moed-nokern-r1/r2`.
+    - #29 Synccheck state limit: `anok-moed-nokern-r1`.
+    - #19 576 columns: `anok-mlap-nokern-r2`.
+    - #10 NCU: 5 more reports.
+    - IKET response-size limit.
