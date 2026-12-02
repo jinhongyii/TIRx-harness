@@ -750,3 +750,8 @@ All three found and written up by the agents, with repros in their worktrees und
     power-policy change on the host, not throttling.
   - Reported by `rnok-mlad-nokern-r2` (03:08) and `rnok-mlad-nokern-r1` / `rnok-mlap-nokern-r2` ("slow-clock GPU
     state").
+- (2026-12-02 06:05, #19 addendum) `rnok-mlap-nokern-r1/bugs/racecheck-tmem-576-cta-group2/` narrows it down.
+  - Only the `tcgen05.cp` path uses a 512-column bound ("TMEM access columns [512, 513) are outside [0, 512)"). It
+    fails for both `cta_group::1 128x256b` and `cta_group::2 64x128b.warpx2::02_13`.
+  - `tcgen05.st`, `tcgen05.ld` and MMA D writes at columns 512..575 of the same 576-column exclusive allocation are
+    accepted.
