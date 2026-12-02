@@ -780,3 +780,14 @@ All three found and written up by the agents, with repros in their worktrees und
     - Synccheck 100k-state limit (#29), here on a TMA `.override::global_address` + `cp.async.mbarrier.arrive.noinc`
       pipeline: `anok-moed-nokern-r1/bugs/moe-input-pipeline-state-limit/`.
     - Hook false positive: `git ls-files ':!:ablation/**'` (an exclusion pathspec) was blocked.
+- (2026-12-02 09:48) Astra nokern, hour 2.
+  - **New: NCU source metrics omit 256-bit global accesses** (`anok-mlad-nokern-r2/bugs/ncu-rubin-vector256-accounting-dec02/`).
+    - For a verified 256-bit vector copy (`LDG.E.ENL2.256` / `STG.E.ENL2.256`), the SASS-derived bytes-per-sector
+      metrics read 0, while the 128-bit copy reports 32 B/sector.
+    - The aggregate L1TEX sector counters are correct for both.
+  - **#37 hit a 5th time** (`anok-mlad-nokern-r2/bugs/rubin-mixed-mul-bf16-format-dec02/`): `mul.f16x2.f16x2.bf16x2` with
+    an FP16 1.0 multiplicand returns the unchanged BF16 bits (0x3e803e80 instead of 0x34003400).
+  - **More re-hits**: #24 / K=64 idesc rejected by NumSim or by `encode_instr_descriptor` (`anok-mlad-nokern-r1`,
+    `anok-moep-nokern-r1`, `anok-mlap-nokern-r2`); #19 / 576 columns (`anok-mlap-nokern-r2`); #10 NCU LaunchFailed
+    (`anok-mlad-nokern-r1`, `anok-mlap-nokern-r2`, `anok-moed-nokern-r2`); IKET response-size limit (`anok-moep-nokern-r1`);
+    #29 Synccheck 100k states on a two-CTA locality scheduler (`anok-moed-nokern-r1`).
