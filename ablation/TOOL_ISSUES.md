@@ -791,3 +791,9 @@ All three found and written up by the agents, with repros in their worktrees und
     `anok-moep-nokern-r1`, `anok-mlap-nokern-r2`); #19 / 576 columns (`anok-mlap-nokern-r2`); #10 NCU LaunchFailed
     (`anok-mlad-nokern-r1`, `anok-mlap-nokern-r2`, `anok-moed-nokern-r2`); IKET response-size limit (`anok-moep-nokern-r1`);
     #29 Synccheck 100k states on a two-CTA locality scheduler (`anok-moed-nokern-r1`).
+- (2026-12-02 10:48) Astra nokern, hour 3.
+  - **New, minor: torch.profiler on :9001 logs "Failed to calculate occupancy, status = 2" (DeviceProperties.cpp:218)**
+    for TIRx-lite kernels on sm_107a (`anok-moep-nokern-r1/bugs/moe-prefill-torch-profiler-occupancy/`). Durations are
+    still collected, so only the occupancy metadata is missing.
+  - **Further re-hits**: #10 NCU LaunchFailed (4 new reports: mlad-r1/r2, mlap-r1, moed-r1); #28 IKET green context;
+    #24 K=64; IKET response-size limit.
