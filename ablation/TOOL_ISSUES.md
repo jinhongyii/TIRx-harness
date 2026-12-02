@@ -845,3 +845,9 @@ All three found and written up by the agents, with repros in their worktrees und
     - #19 576 columns: `anok-mlap-nokern-r2`.
     - #10 NCU: 5 more reports.
     - IKET response-size limit.
+- (2026-12-02 14:48) Astra nokern, hour 7.
+  - **New: Racecheck reports a false TMEM read/write conflict between same-warp MMAs with different N**
+    (`anok-mlap-nokern-r1/bugs/racecheck-tcgen05-war-dec02g/`, CPU repro).
+    - Sequence: an M128N256K64 MMA reads TMEM columns 0:16, then an M128N64K64 MMA writes columns 0:64.
+    - Both are `cta_group::1` and issued by thread 0, and the documented A-read -> D-write pipeline orders them.
+  - **Re-hits**: #10 NCU (6 more reports), #30 runtime grid, #19 576 columns, IKET response size.
