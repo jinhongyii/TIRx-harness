@@ -755,3 +755,10 @@ All three found and written up by the agents, with repros in their worktrees und
     fails for both `cta_group::1 128x256b` and `cta_group::2 64x128b.warpx2::02_13`.
   - `tcgen05.st`, `tcgen05.ld` and MMA D writes at columns 512..575 of the same 576-column exclusive allocation are
     accepted.
+- (2026-12-02 07:05, #10 addendum) `rnok-moed-nokern-r1/bugs/ncu-replay-dynamic-smem-optin/` has a minimal repro: a
+  trivial 212x128 kernel that only allocates N KB of dynamic smem.
+  - At <= 48 KB it profiles normally (39 passes). At 50 KB, pass 2 fails with LaunchFailed (exit 9, metrics all
+    nan), for `--set basic`, `--set full`, and kernel or application replay.
+  - So the trigger is the `MaxDynamicSharedMemorySize` opt-in not being re-applied on NCU's replay launch, which
+    confirms the original #10 diagnosis. The earlier "TMEM kernels fail" observation (moep-r1) is probably the same
+    root cause, since those kernels were at or above 48 KB.
