@@ -762,3 +762,21 @@ All three found and written up by the agents, with repros in their worktrees und
   - So the trigger is the `MaxDynamicSharedMemorySize` opt-in not being re-applied on NCU's replay launch, which
     confirms the original #10 diagnosis. The earlier "TMEM kernels fail" observation (moep-r1) is probably the same
     root cause, since those kernels were at or above 48 KB.
+- (2026-12-02 08:48) First hour of the astra nokern runs (`anok-*`).
+  - **New: Racecheck reports a false conflict between a tcgen05.mma shared-memory read and a later cp.async write to
+    the same stage** (`anok-moep-nokern-r2/bugs/moe-racecheck-tcgen05-reuse/`, CPU repro).
+    - Ordering in the kernel: each MMA chain commits to an mbarrier, and every thread waits on that phase.
+    - Then every thread runs `tcgen05.fence::after_thread_sync`, drains TMEM and passes a CTA barrier before the
+      next copy.
+    - By the PTX completion contract the MMA reads are ordered before the reuse.
+  - **Re-hits of existing issues**:
+    - NCU LaunchFailed on exclusive-TMEM / >48 KB kernels (#10): `anok-mlad-nokern-r2`, `anok-mlap-nokern-r1`,
+      `anok-moep-nokern-r1/r2`. The mlad-r2 report adds that the empty report wrongly claims a CLC launch.
+    - IKET HTTP 500 response-size limit: `anok-moed-nokern-r2/bugs/moe-iket-response-limit/`.
+    - IKET breaks `cuGreenCtxCreate` (801) for localized green contexts (#28): `anok-moed-nokern-r2/bugs/moe-iket-locality/`.
+    - K=64 E4M3 idesc rejected by the checkers (#24): `anok-moed-nokern-r2/bugs/moe-rubin-k64-checker/`.
+    - NumSim exp2 unregistered (#25): `anok-mlap-nokern-r2`.
+    - Scalar FP8 reinterpret not modeled (#26): `anok-moed-nokern-r1`.
+    - Synccheck 100k-state limit (#29), here on a TMA `.override::global_address` + `cp.async.mbarrier.arrive.noinc`
+      pipeline: `anok-moed-nokern-r1/bugs/moe-input-pipeline-state-limit/`.
+    - Hook false positive: `git ls-files ':!:ablation/**'` (an exclusion pathspec) was blocked.
