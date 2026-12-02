@@ -858,3 +858,9 @@ All three found and written up by the agents, with repros in their worktrees und
     So mixed-format packed multiplies on this toolchain appear to skip the operand conversion in both directions.
   - **Re-hits**: #10 NCU (about 9 more reports), cp.async noinc Compute Sanitizer racecheck, the TMEM N-mismatch WAR
     false positive (`anok-mlap-nokern-r1`, again), #24 K=64 descriptor (`anok-moed-nokern-r2`), IKET response size.
+- (2026-12-02 16:48) Astra nokern, hour 9.
+  - **New: the device Compute Sanitizer racecheck process crashes on an adaptive native FP8 tcgen05 MMA kernel**
+    (`anok-moed-nokern-r2/bugs/sanitizer-native-racecheck-20261202-j/`). The kernel itself passes correctness, so device
+    race evidence is unavailable for it.
+  - **Re-hits**: #37 mixed multiply (another report), #19 576 columns, #24 K=64, IKET response size, cp.async
+    racecheck, and about 8 more #10 NCU reports.
