@@ -726,3 +726,16 @@ All three found and written up by the agents, with repros in their worktrees und
   Call"). The same predicate written with signed int64 shift/mask is clean.
   Source: `rnok-moed-nokern-r2/bugs/numsim-wait-predicate-reinterpret/`, in the epoch-tagged routing-entry polls.
   Same family as the other unregistered-call gaps (#25 exp2, tanh, mov_sreg uint32).
+- (2026-12-02 03:05) Two from `rnok-moep-nokern-r1`:
+  - **Compute Sanitizer racecheck reports false hazards on a cp.async ring ordered only by mbarriers**
+    (`bugs/sanitizer-racecheck-cpasync-mbarrier/`, small repro).
+    - The pattern: the producer issues `cp.async.cg` into slot s and `cp.async.mbarrier.arrive.noinc` on `full[s]`.
+      The consumer waits on `full[s]`, does `ld.shared`, then arrives on `empty[s]`. The producer waits on
+      `empty[s]` before rewriting.
+    - racecheck reports 4 errors on the repro and 18 on the MoE GEMM1, although the checksums are correct. It does
+      not model the noinc-arrive completion ordering.
+  - **TIRx Synccheck/Racecheck never reach a verdict on the MoE GEMM1 kernel** (`bugs/tirx-checkers-gemm1-no-verdict/`).
+    - Setup: reduced geometry, H=I=256, 2 CTAs, T=160.
+    - No verdict after 50 minutes of wall time (60+ CPU-minutes); the run was killed by its timeout. GEMM2 at the same
+      geometry is clean in 9-14 s.
+    - Expected: a resource limit should fail closed with `incomplete` rather than run without bound.
