@@ -851,3 +851,10 @@ All three found and written up by the agents, with repros in their worktrees und
     - Sequence: an M128N256K64 MMA reads TMEM columns 0:16, then an M128N64K64 MMA writes columns 0:64.
     - Both are `cta_group::1` and issued by thread 0, and the documented A-read -> D-write pipeline orders them.
   - **Re-hits**: #10 NCU (6 more reports), #30 runtime grid, #19 576 columns, IKET response size.
+- (2026-12-02 15:48) Astra nokern, hour 8.
+  - **#37 also hits the reverse direction**: `mul.bf16x2.bf16x2.f16x2` (BF16 1 x FP16 16) returns the FP16 input bits
+    reinterpreted as BF16 (0x4c004c00) instead of BF16 16 (0x41804180). NumSim follows the spec.
+    Sources: `anok-mlap-nokern-r1/bugs/numsim-mixed-packed-mul-dec02i/` and `anok-mlad-nokern-r2/bugs/r14-mixed-mul-identity/`.
+    So mixed-format packed multiplies on this toolchain appear to skip the operand conversion in both directions.
+  - **Re-hits**: #10 NCU (about 9 more reports), cp.async noinc Compute Sanitizer racecheck, the TMEM N-mismatch WAR
+    false positive (`anok-mlap-nokern-r1`, again), #24 K=64 descriptor (`anok-moed-nokern-r2`), IKET response size.
