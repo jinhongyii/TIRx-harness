@@ -864,3 +864,19 @@ All three found and written up by the agents, with repros in their worktrees und
     race evidence is unavailable for it.
   - **Re-hits**: #37 mixed multiply (another report), #19 576 columns, #24 K=64, IKET response size, cp.async
     racecheck, and about 8 more #10 NCU reports.
+- (2026-12-02 17:48) Astra nokern, hour 10.
+  - **New, Racecheck false positive: restricted A-read commit followed by a full commit**
+    (`anok-mlap-nokern-r1/bugs/racecheck-restricted-after-full-dec02k/`).
+    - Pattern: two MMAs publish their A-read completion with `tcgen05.commit ... sync_restrict::shared::read::mma::a`
+      to one barrier, and full completion to another.
+    - Consumers wait on the A-read barrier, fence, and overwrite A.
+    - Racecheck loses the restricted publication once the additional full commit is issued, so the early A release
+      (sm_107) pattern cannot be certified.
+  - **New, Racecheck false positive: acquire via fence after a returning atomic** (`anok-moep-nokern-r1/bugs/atomic-acquire-fence-v2m8/`).
+    - The final consumer does `atom.release.gpu` and then `fence.acquire.gpu` before reading the producers' data.
+      This is a valid acquire pattern under PTX 8.8 / 8.9, but Racecheck flags it. The `atom.acq_rel.gpu` form passes.
+  - **New: the IKET tracker segfaults (rc -11) on an adaptive-TMEM MoE projection that otherwise passes**
+    (`anok-moed-nokern-r1/bugs/iket-adaptive-tmem-segfault-20261202d/`).
+  - **Re-hits**: #37 mixed multiply, now also with a constant operand (`rubin-mixed-mul-constant-dec02k`); #33
+    disjoint-mask `redux.sync` (four-lane groups, `anok-moep-nokern-r1/bugs/subgroup-redux-v2m8/`); #29 Synccheck
+    resource limit; #19; #24; IKET response size; NCU.
