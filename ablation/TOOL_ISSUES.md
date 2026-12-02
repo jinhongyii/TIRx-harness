@@ -880,3 +880,23 @@ All three found and written up by the agents, with repros in their worktrees und
   - **Re-hits**: #37 mixed multiply, now also with a constant operand (`rubin-mixed-mul-constant-dec02k`); #33
     disjoint-mask `redux.sync` (four-lane groups, `anok-moep-nokern-r1/bugs/subgroup-redux-v2m8/`); #29 Synccheck
     resource limit; #19; #24; IKET response size; NCU.
+- (2026-12-02 20:36) Astra nokern, hours 11-12.
+  - **New: CPU Racecheck and device Compute Sanitizer disagree on metadata handed off through a tcgen05 commit**
+    (`anok-mlap-nokern-r2/bugs/racecheck-tcgen-mask-handoff-CDf9Oyxu/`).
+    - Repro: four compute warps load validity masks and synchronize before PV issue. The MMA issuer commits to the
+      KV-empty barriers, and loaders wait on those before overwriting the masks. There is no separate mask-release
+      barrier.
+    - CPU Racecheck is clean, while the device sanitizer reports 64 write/read hazards. The numerical benchmark passes.
+    - Either the CPU model misses a real race or the sanitizer is wrong. The production kernel keeps an explicit
+      mask barrier.
+  - **New: the checkers reject the documented M=32 weight-stationary (`tcgen05.mma.ws`) descriptor** before execution
+    (`anok-mlad-nokern-r1/bugs/ws-m32-checker-rubin-search-dec02p-37b23c/`; INCOMPLETE in sync, race and numsim).
+  - **New: an IKET all-stage dry run fails with `cuModuleLoadData` CUDA_ERROR_ILLEGAL_ADDRESS** on a source that passes
+    plain device checks and memcheck (`anok-moed-nokern-r1/bugs/iket-packed-input-broad-h/`).
+  - **Re-hits**:
+    - #24 K=64: 4 more reports.
+    - #29 Synccheck state explosion on the resident-K kernel.
+    - #30 dynamic grid.
+    - #19 576 columns.
+    - IKET response size.
+    - #10 NCU: about 14 more reports.
