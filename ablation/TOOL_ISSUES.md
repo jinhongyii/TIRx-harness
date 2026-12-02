@@ -797,3 +797,19 @@ All three found and written up by the agents, with repros in their worktrees und
     still collected, so only the occupancy metadata is missing.
   - **Further re-hits**: #10 NCU LaunchFailed (4 new reports: mlad-r1/r2, mlap-r1, moed-r1); #28 IKET green context;
     #24 K=64; IKET response-size limit.
+- (2026-12-02 11:48) Astra nokern, hour 4.
+  - **New: TIRx/NVRTC codegen drops a NaN guard written as `Select(m == m, m, -1e30)`**
+    (`anok-mlad-nokern-r1/bugs/tirx-nan-guard-folding/`, CPU+GPU repro).
+    - For an all-NaN input, NumSim returns -1e30 and the GPU returns NaN.
+    - The same guard written with an explicit `ptx.setp.eq.f32` works on the GPU.
+    - Likely fast-math folding of `x == x` to true. NumSim does not model it, so a CPU-clean kernel produced
+      non-finite output on the GPU.
+  - **#37 addendum (collector::b illegal instruction)**: `anok-mlad-nokern-r2/bugs/rubin-m64-b-collector-dec02/`.
+    - A BF16 **M64** tile using adjacent `collector::b::fill` / `lastuse` traps with ILLEGAL_INSTRUCTION.
+    - The M128 tile and the same M64 tile without the collector modifiers both pass. NumSim accepts the M64 case.
+    - Either an undocumented M64 restriction or a toolchain bug.
+  - **Re-hits**:
+    - `mov_sreg` checker gap: `anok-moed-nokern-r2/bugs/moe-c-sreg-checker/`.
+    - #24 K=64: `anok-mlad-nokern-r2`, `anok-moep-nokern-r1`, `anok-moed-nokern-r2`.
+    - #10 NCU LaunchFailed: 5 more reports.
+    - IKET response-size limit: `anok-moep-nokern-r2`, `anok-moed-nokern-r1`.
