@@ -9130,7 +9130,9 @@ impl GlobalRaceState {
                     proxy: semantics.proxy(),
                 });
             }
-        } else if semantics.order() == MemoryOrder::Relaxed {
+        } else if matches!(semantics.order(), MemoryOrder::Relaxed | MemoryOrder::Release) {
+            // A release RMW's read half is relaxed, so it observes what it
+            // read-from the same way a relaxed read does.
             merge_pending_acquire(
                 &mut actor_state.pending_acquire,
                 version.payload.heads.values().cloned(),
@@ -12338,6 +12340,76 @@ mod tests {
         );
 
         assert!(state.findings().next().is_none());
+    }
+
+    #[test]
+    fn acquire_fence_after_release_rmw_observes_prior_release() {
+        // Warp 0 writes data and publishes it with a release RMW on the counter;
+        // warp 1's release RMW observes that value (PTX 8.9.2 release sequence
+        // through RMW), and a fence.acquire after it completes the acquire
+        // pattern before warp 1 reads the data.
+        for (fence_scope, fence_before_rmw, expect_race) in [
+            (MemoryScope::Gpu, false, false),
+            (MemoryScope::Cta, false, true),
+            (MemoryScope::Gpu, true, true),
+        ] {
+            let mut state = GlobalRaceState::new(Some(LaunchTopology::new(2, 1, 1).unwrap()));
+            commit(
+                &mut state,
+                &batch(0, 0, 1, PhysicalAccessKind::Write, 0, MemoryAccessSemantics::plain()),
+            );
+            commit(
+                &mut state,
+                &batch(
+                    0,
+                    0,
+                    2,
+                    PhysicalAccessKind::AtomicReadModifyWrite,
+                    4,
+                    atomic(MemoryOrder::Release, MemoryScope::Gpu),
+                ),
+            );
+            let fence = |state: &mut GlobalRaceState, sequence| {
+                state
+                    .fence(
+                        &operation(1, 0, sequence, OperationKind::Fence),
+                        MemoryFenceEffect::new(
+                            MemoryOrder::Acquire,
+                            fence_scope,
+                            MemoryProxy::Generic,
+                        ),
+                        &TcgenLaneFrontiers::new(),
+                        None,
+                    )
+                    .unwrap();
+            };
+            if fence_before_rmw {
+                fence(&mut state, 1);
+            }
+            commit(
+                &mut state,
+                &batch(
+                    1,
+                    0,
+                    2,
+                    PhysicalAccessKind::AtomicReadModifyWrite,
+                    4,
+                    atomic(MemoryOrder::Release, MemoryScope::Gpu),
+                ),
+            );
+            if !fence_before_rmw {
+                fence(&mut state, 3);
+            }
+            commit(
+                &mut state,
+                &batch(1, 0, 4, PhysicalAccessKind::Read, 0, MemoryAccessSemantics::plain()),
+            );
+            assert_eq!(
+                state.findings().next().is_some(),
+                expect_race,
+                "scope {fence_scope:?}, fence before RMW {fence_before_rmw}",
+            );
+        }
     }
 
     #[test]
