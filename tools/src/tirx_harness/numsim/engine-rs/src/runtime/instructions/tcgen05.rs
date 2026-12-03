@@ -1322,7 +1322,7 @@ fn execute_ld_entry(
         1,
         TcgenPipelineOperation::Load,
         None,
-        |_, record_tmem| {
+        |_, record_tmem, _| {
             record_tmem(
                 OperationKind::Load,
                 &footprint_anchor,
@@ -1554,7 +1554,7 @@ fn execute_st_entry(
         1,
         TcgenPipelineOperation::Store,
         None,
-        |_, record_tmem| {
+        |_, record_tmem, _| {
             record_tmem(
                 OperationKind::Store,
                 &footprint_anchor,
@@ -1712,7 +1712,7 @@ fn execute_cp_entry(
             TcgenPipelineOperation::Copy
         },
         None,
-        |record_runtime, record_tmem| {
+        |record_runtime, record_tmem, _| {
             let footprints = raw_tcgen05_cp_footprints(
                 &numeric_context,
                 &shared_candidates,
@@ -2546,13 +2546,13 @@ fn issue_mma_dense<A: Copy, const ASHIFT: bool, const MASKS: usize>(
         cta_group as u32,
         TcgenPipelineOperation::Mma,
         Some(pipeline_class),
-        |record_runtime, record_tmem| {
+        |record_runtime, record_tmem, record_tmem_a| {
             match &a_accesses {
                 RawTcgenMmaAAccess::Shared(source, accesses) => {
                     record_runtime(true, OperationKind::Load, source, None, accesses)?;
                 }
                 RawTcgenMmaAAccess::Tmem(accesses) => {
-                    record_tmem(
+                    record_tmem_a(
                         OperationKind::Load,
                         &tmem_anchor,
                         &tmem_logical_buffer,
@@ -2787,7 +2787,7 @@ fn issue_mma_f8f6f4<const ASHIFT: bool>(
         1,
         TcgenPipelineOperation::Mma,
         Some(pipeline_class),
-        |record_runtime, record_tmem| {
+        |record_runtime, record_tmem, record_tmem_a| {
             let tmem_anchor = raw_ldst_footprint_anchor(anchor.inner(), 4)?;
             if let Some(address) = lut_b {
                 let accesses =
@@ -2810,7 +2810,7 @@ fn issue_mma_f8f6f4<const ASHIFT: bool>(
                     lane,
                     lane,
                 )?;
-                record_tmem(
+                record_tmem_a(
                     OperationKind::Load,
                     &tmem_anchor,
                     &tmem_logical_buffer,
@@ -3005,7 +3005,7 @@ fn issue_mma_f8f6f4_cta2<const ASHIFT: bool>(
         2,
         TcgenPipelineOperation::Mma,
         Some(pipeline_class),
-        |record_runtime, record_tmem| {
+        |record_runtime, record_tmem, record_tmem_a| {
             let footprints = raw_tcgen05_mma_f8f6f4_cta2_footprints(
                 &numeric_context,
                 &shared_candidates,
@@ -3038,7 +3038,7 @@ fn issue_mma_f8f6f4_cta2<const ASHIFT: bool>(
                     record_runtime(true, OperationKind::Load, source, None, accesses)?;
                 }
                 RawTcgenMmaAAccess::Tmem(accesses) => {
-                    record_tmem(
+                    record_tmem_a(
                         OperationKind::Load,
                         &tmem_anchor,
                         &tmem_logical_buffer,
@@ -3524,7 +3524,7 @@ fn issue_block_mma<A: Copy>(
         cta_group,
         TcgenPipelineOperation::Mma,
         Some(pipeline_class),
-        |record_runtime, record_tmem| {
+        |record_runtime, record_tmem, record_tmem_a| {
             let footprints = if form.is_mxf8() {
                 raw_tcgen05_mma_block_mxf8f6f4_footprints(
                     &numeric_context,
@@ -3600,7 +3600,7 @@ fn issue_block_mma<A: Copy>(
                 }
                 RawTcgenMmaAAccess::Tmem(accesses) => {
                     let a_anchor = raw_ldst_footprint_anchor(anchor.inner(), 4)?;
-                    record_tmem(
+                    record_tmem_a(
                         OperationKind::Load,
                         &a_anchor,
                         &tmem_logical_buffer,
@@ -3897,7 +3897,7 @@ fn issue_sparse_block_mma(
         1,
         TcgenPipelineOperation::Mma,
         None,
-        |_, _| Ok(()),
+        |_, _, _| Ok(()),
         || {
             raw_tcgen05_mma_sp_block_scale_mxf4_e8m0_ss_cta1(
                 &physical,
@@ -3982,7 +3982,7 @@ fn shift_entry(
         cta_group as u32,
         TcgenPipelineOperation::Shift,
         None,
-        |_, record_tmem| {
+        |_, record_tmem, _| {
             let (reads, writes) =
                 raw_tcgen05_shift_footprints::<8>(&numeric_context, address, cta_group, lane)?;
             record_tmem(

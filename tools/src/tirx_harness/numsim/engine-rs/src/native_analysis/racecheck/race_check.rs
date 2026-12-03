@@ -11177,6 +11177,105 @@ mod tests {
     }
 
     #[test]
+    fn tcgen_mma_tmem_a_read_orders_before_a_later_mma_d_write_of_any_shape() {
+        // PTX orders an MMA's tensor-memory A read before the D write of a
+        // later MMA of the same thread and CTA group without requiring the
+        // same shape. The first MMA reads A at bytes [0, 4) and writes D at
+        // [64, 68); the second MMA, of another shape, writes D over the A
+        // bytes. The controls keep the real hazards: another CTA group and a
+        // non-MMA writer stay unordered.
+        let lane_zero = WarpMask::from_lanes([0]).unwrap();
+        let run = |second_cta_group: u32,
+                   second_operation: TcgenPipelineOperation,
+                   second_shape_n: usize| {
+            let state = RaceCheckLaunchState::new(1);
+            let issue_at = |sequence: u64,
+                            cta_group: u32,
+                            pipeline_operation: TcgenPipelineOperation,
+                            shape_n: usize,
+                            accesses: Vec<(PhysicalAccessKind, usize)>| {
+                let operation = OperationContext::new(
+                    DynamicOpId::new(0, 0, sequence, StaticOpId::new(780 + sequence), []),
+                    OperationKind::TcgenWork,
+                    lane_zero,
+                );
+                let class = matches!(
+                    pipeline_operation,
+                    TcgenPipelineOperation::Mma | TcgenPipelineOperation::MmaTmemARead
+                )
+                .then_some(TcgenMmaPipelineClass::new(
+                    128,
+                    shape_n,
+                    16,
+                    TcgenAccumulatorDtype::F32,
+                ));
+                let batches = accesses
+                    .into_iter()
+                    .map(|(kind, offset)| tmem_batch_range(operation.clone(), kind, 99, offset, 4))
+                    .collect::<Vec<_>>();
+                let issue = TcgenWorkIssue::new(
+                    operation.clone(),
+                    cta_group,
+                    pipeline_operation,
+                    class,
+                    batches,
+                )
+                .unwrap();
+                let result = before(&state, &operation, OperationEffect::TcgenWorkIssue(&issue));
+                if result.is_ok() {
+                    after(&state, &operation, OperationEffect::TcgenWorkIssue(&issue)).unwrap();
+                }
+                result
+            };
+            issue_at(
+                0,
+                1,
+                TcgenPipelineOperation::MmaTmemARead,
+                256,
+                vec![(PhysicalAccessKind::Read, 0)],
+            )
+            .unwrap();
+            issue_at(
+                1,
+                1,
+                TcgenPipelineOperation::Mma,
+                256,
+                vec![(PhysicalAccessKind::Write, 64)],
+            )
+            .unwrap();
+            let second = issue_at(
+                2,
+                second_cta_group,
+                second_operation,
+                second_shape_n,
+                vec![(PhysicalAccessKind::Write, 0)],
+            );
+            (second.is_ok(), state)
+        };
+
+        let (ordered, state) = run(1, TcgenPipelineOperation::Mma, 64);
+        assert!(ordered, "A-read -> D-write must order MMAs of different N");
+        assert!(state
+            .result_before_aborted_execution()
+            .findings()
+            .is_empty());
+
+        for (cta_group, operation) in [
+            (2, TcgenPipelineOperation::Mma),
+            (1, TcgenPipelineOperation::Copy),
+        ] {
+            let (ordered, state) = run(cta_group, operation, 64);
+            assert!(
+                !ordered,
+                "{operation:?} on cta_group {cta_group} is unordered"
+            );
+            let result = state.result_before_aborted_execution();
+            assert_eq!(result.status(), RaceCheckStatus::Error);
+            assert_eq!(result.findings()[0].kind(), PhysicalRaceKind::ReadWrite);
+        }
+    }
+
+    #[test]
     fn tcgen_implicit_mma_pipeline_requires_a_matching_accumulator_dtype() {
         // PTX orders MMA into MMA only when the instruction shape *and* the
         // accumulator type match. `kind::f8f6f4` can name either a `.f32` or a

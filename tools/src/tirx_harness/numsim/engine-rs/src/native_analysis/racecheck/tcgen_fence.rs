@@ -47,18 +47,19 @@ impl TcgenPipelineDescriptor {
         if self.cta_group != next.cta_group {
             return false;
         }
+        use TcgenPipelineOperation::{Copy, Copy4x256b, Mma, MmaTmemARead, Shift};
         match (self.operation, next.operation) {
-            (TcgenPipelineOperation::Mma, TcgenPipelineOperation::Mma) => {
+            // PTX orders an MMA's tensor-memory A read before the D write of
+            // every later MMA of the same thread and CTA group, with no shape
+            // or accumulator requirement.
+            (MmaTmemARead, Mma | MmaTmemARead) => true,
+            (Mma, Mma | MmaTmemARead) => {
                 self.mma_pipeline_class.is_some()
                     && self.mma_pipeline_class == next.mma_pipeline_class
             }
-            (
-                TcgenPipelineOperation::Copy | TcgenPipelineOperation::Copy4x256b,
-                TcgenPipelineOperation::Mma,
-            )
-            | (TcgenPipelineOperation::Shift, TcgenPipelineOperation::Mma)
-            | (TcgenPipelineOperation::Shift, TcgenPipelineOperation::Copy4x256b)
-            | (TcgenPipelineOperation::Mma, TcgenPipelineOperation::Shift) => true,
+            (Copy | Copy4x256b | Shift, Mma | MmaTmemARead)
+            | (Shift, Copy4x256b)
+            | (Mma | MmaTmemARead, Shift) => true,
             _ => false,
         }
     }

@@ -19,6 +19,8 @@ pub(crate) enum TcgenPipelineOperation {
     Mma,
     // The independently completable shared-A read, not a second MMA.
     MmaSharedARead,
+    // The independently ordered tensor-memory A read, not a second MMA.
+    MmaTmemARead,
     Copy,
     Copy4x256b,
     Shift,
@@ -29,7 +31,9 @@ pub(crate) enum TcgenPipelineOperation {
 impl TcgenPipelineOperation {
     pub(crate) const fn work_kind(self) -> TcgenWorkKind {
         match self {
-            Self::Mma | Self::Copy | Self::Copy4x256b | Self::Shift => TcgenWorkKind::Commit,
+            Self::Mma | Self::MmaTmemARead | Self::Copy | Self::Copy4x256b | Self::Shift => {
+                TcgenWorkKind::Commit
+            }
             Self::MmaSharedARead => TcgenWorkKind::MmaSharedARead,
             Self::Load => TcgenWorkKind::Load,
             Self::Store => TcgenWorkKind::Store,
@@ -118,7 +122,11 @@ impl TcgenWorkIssue {
                 kind.name()
             )));
         }
-        if pipeline_operation != TcgenPipelineOperation::Mma && mma_pipeline_class.is_some() {
+        if !matches!(
+            pipeline_operation,
+            TcgenPipelineOperation::Mma | TcgenPipelineOperation::MmaTmemARead
+        ) && mma_pipeline_class.is_some()
+        {
             return Err(EngineError::message(
                 "only a TCGEN MMA may carry an MMA pipeline class",
             ));
@@ -141,6 +149,14 @@ impl TcgenWorkIssue {
             {
                 return Err(EngineError::message(
                     "MMA shared-A completion can only track shared reads",
+                ));
+            }
+            if pipeline_operation == TcgenPipelineOperation::MmaTmemARead
+                && (access.descriptor().space() != PhysicalAccessSpace::Tmem
+                    || access.descriptor().kind() != PhysicalAccessKind::Read)
+            {
+                return Err(EngineError::message(
+                    "MMA TMEM-A read can only track tensor-memory reads",
                 ));
             }
             if access.operation() != &operation {
@@ -175,7 +191,11 @@ impl TcgenWorkIssue {
         Ok(Self {
             token: AsyncTokenId::new(
                 operation.id().clone(),
-                u32::from(kind == TcgenWorkKind::MmaSharedARead),
+                match pipeline_operation {
+                    TcgenPipelineOperation::MmaSharedARead => 1,
+                    TcgenPipelineOperation::MmaTmemARead => 2,
+                    _ => 0,
+                },
             ),
             operation,
             cta_group,

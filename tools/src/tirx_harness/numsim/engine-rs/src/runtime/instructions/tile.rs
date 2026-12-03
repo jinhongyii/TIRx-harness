@@ -3188,7 +3188,7 @@ where
         cta_group,
         pipeline_operation,
         None,
-        |record_regular, record_tmem| {
+        |record_regular, record_tmem, _| {
             if let Some(accesses) = source_regular.as_deref() {
                 record_regular(
                     false,
@@ -3348,7 +3348,7 @@ fn issue_canonical_f32_m64_ld(
         1,
         crate::runtime::TcgenPipelineOperation::Load,
         None,
-        |_record_regular, record_tmem| {
+        |_record_regular, record_tmem, _| {
             record_tmem(
                 OperationKind::Load,
                 &source_buffer,
@@ -3516,7 +3516,7 @@ where
         1,
         row.pipeline_operation,
         None,
-        |_record_regular, record_tmem| {
+        |_record_regular, record_tmem, _| {
             record_tmem(
                 row.operation_kind,
                 &tmem_buffer,
@@ -5375,7 +5375,7 @@ where
         config.cta_group,
         crate::runtime::TcgenPipelineOperation::Mma,
         config.pipeline_class,
-        |record_regular, record_tmem| {
+        |record_regular, record_tmem, record_tmem_a| {
             if let Some(accesses) = a_regular_accesses.as_deref() {
                 record_regular(
                     true,
@@ -5386,7 +5386,7 @@ where
                 )?;
             }
             if let Some(accesses) = a_tmem_accesses.as_deref() {
-                record_tmem(
+                record_tmem_a(
                     OperationKind::Load,
                     &a_buffer,
                     a_logical_buffer,
@@ -6031,7 +6031,7 @@ fn issue_canonical_bf16_ss_cta1_gemm(
         1,
         crate::runtime::TcgenPipelineOperation::Mma,
         Some(config.pipeline_class),
-        |record_regular, record_tmem| {
+        |record_regular, record_tmem, _| {
             record_regular(
                 true,
                 OperationKind::Load,

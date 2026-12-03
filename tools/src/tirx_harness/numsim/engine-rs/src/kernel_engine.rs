@@ -308,6 +308,7 @@ impl TcgenBatchTemplate {
 struct TcgenIssueMemoEntry {
     batches: Vec<TcgenBatchTemplate>,
     shared_a_reads: Vec<TcgenBatchTemplate>,
+    tmem_a_reads: Vec<TcgenBatchTemplate>,
     _pins: Vec<RuntimeBufferPin>,
 }
 
@@ -5127,6 +5128,14 @@ impl<M: EngineMode> WarpEngine<M> {
                 TmemAccessMode,
                 &[(usize, usize, Option<usize>, i64, i64, i64, usize)],
             ) -> Result<(), EngineError>,
+            // The MMA's A operand read from tensor memory.
+            &mut dyn FnMut(
+                OperationKind,
+                &RuntimeBuffer,
+                &str,
+                TmemAccessMode,
+                &[(usize, usize, Option<usize>, i64, i64, i64, usize)],
+            ) -> Result<(), EngineError>,
         ) -> Result<(), EngineError>,
         numeric_effect: impl FnOnce() -> Result<R, EngineError>,
     ) -> Result<R, EngineError> {
@@ -5181,6 +5190,14 @@ impl<M: EngineMode> WarpEngine<M> {
                 TmemAccessMode,
                 &[(usize, usize, Option<usize>, i64, i64, i64, usize)],
             ) -> Result<(), EngineError>,
+            // The MMA's A operand read from tensor memory.
+            &mut dyn FnMut(
+                OperationKind,
+                &RuntimeBuffer,
+                &str,
+                TmemAccessMode,
+                &[(usize, usize, Option<usize>, i64, i64, i64, usize)],
+            ) -> Result<(), EngineError>,
         ) -> Result<(), EngineError>,
         numeric_effect: impl FnOnce() -> Result<R, EngineError>,
     ) -> Result<R, EngineError> {
@@ -5228,6 +5245,14 @@ impl<M: EngineMode> WarpEngine<M> {
                 TmemAccessMode,
                 &[(usize, usize, Option<usize>, i64, i64, i64, usize)],
             ) -> Result<(), EngineError>,
+            // The MMA's A operand read from tensor memory.
+            &mut dyn FnMut(
+                OperationKind,
+                &RuntimeBuffer,
+                &str,
+                TmemAccessMode,
+                &[(usize, usize, Option<usize>, i64, i64, i64, usize)],
+            ) -> Result<(), EngineError>,
         ) -> Result<(), EngineError>,
         numeric_effect: impl FnOnce() -> Result<R, EngineError>,
     ) -> Result<R, EngineError> {
@@ -5236,42 +5261,53 @@ impl<M: EngineMode> WarpEngine<M> {
             .ok_or_else(|| {
                 EngineError::message("TCGEN work issue requires a stable operation context")
             })?;
-        let (accesses, shared_a_reads) = if M::observes_tcgen_accesses(self.kernel.mode_state()) {
-            let _profile_timer = ProfileTimer::new(ProfileKind::TcgenResolveAccesses);
-            let memo_key = issue_memo.as_ref().map(|seed| {
-                seed.key(
-                    operation.active_mask().bits(),
-                    self.kernel.services().tcgen().generation(),
-                )
-            });
-            let memoized = memo_key.as_ref().and_then(|key| {
-                self.tcgen_issue_memo
-                    .lock()
-                    .expect("tcgen issue memo poisoned")
-                    .get(key)
-            });
-            if let Some(entry) = memoized {
-                (
-                    entry
-                        .batches
-                        .iter()
-                        .map(|template| template.instantiate(operation))
-                        .collect::<Result<Vec<_>, _>>()?,
-                    entry
-                        .shared_a_reads
-                        .iter()
-                        .map(|template| template.instantiate(operation))
-                        .collect::<Result<Vec<_>, _>>()?,
-                )
-            } else {
-                let accesses = RefCell::new(Vec::new());
-                let shared_a_reads = RefCell::new(Vec::new());
-                let mut record_runtime =
-                    |mma_shared_a: bool,
-                     access_kind: OperationKind,
-                     buffer: &RuntimeBuffer,
-                     logical_buffer: Option<&str>,
-                     lane_accesses: &[(usize, Option<usize>, usize, usize)]|
+        let (accesses, shared_a_reads, tmem_a_reads) =
+            if M::observes_tcgen_accesses(self.kernel.mode_state()) {
+                let _profile_timer = ProfileTimer::new(ProfileKind::TcgenResolveAccesses);
+                let memo_key = issue_memo.as_ref().map(|seed| {
+                    seed.key(
+                        operation.active_mask().bits(),
+                        self.kernel.services().tcgen().generation(),
+                    )
+                });
+                let memoized = memo_key.as_ref().and_then(|key| {
+                    self.tcgen_issue_memo
+                        .lock()
+                        .expect("tcgen issue memo poisoned")
+                        .get(key)
+                });
+                if let Some(entry) = memoized {
+                    (
+                        entry
+                            .batches
+                            .iter()
+                            .map(|template| template.instantiate(operation))
+                            .collect::<Result<Vec<_>, _>>()?,
+                        entry
+                            .shared_a_reads
+                            .iter()
+                            .map(|template| template.instantiate(operation))
+                            .collect::<Result<Vec<_>, _>>()?,
+                        entry
+                            .tmem_a_reads
+                            .iter()
+                            .map(|template| template.instantiate(operation))
+                            .collect::<Result<Vec<_>, _>>()?,
+                    )
+                } else {
+                    let accesses = RefCell::new(Vec::new());
+                    let shared_a_reads = RefCell::new(Vec::new());
+                    let tmem_a_reads = RefCell::new(Vec::new());
+                    let mut record_runtime = |mma_shared_a: bool,
+                                              access_kind: OperationKind,
+                                              buffer: &RuntimeBuffer,
+                                              logical_buffer: Option<&str>,
+                                              lane_accesses: &[(
+                        usize,
+                        Option<usize>,
+                        usize,
+                        usize,
+                    )]|
                      -> Result<(), EngineError> {
                         if mma_shared_a && pipeline_operation != TcgenPipelineOperation::Mma {
                             return Err(EngineError::message("only MMA can have a shared-A read"));
@@ -5291,12 +5327,19 @@ impl<M: EngineMode> WarpEngine<M> {
                         )?);
                         Ok(())
                     };
-                let mut record_tmem =
-                    |access_kind: OperationKind,
-                     buffer: &RuntimeBuffer,
-                     logical_buffer: &str,
-                     access_mode: TmemAccessMode,
-                     lane_accesses: &[(usize, usize, Option<usize>, i64, i64, i64, usize)]|
+                    let mut record_tmem = |access_kind: OperationKind,
+                                           buffer: &RuntimeBuffer,
+                                           logical_buffer: &str,
+                                           access_mode: TmemAccessMode,
+                                           lane_accesses: &[(
+                        usize,
+                        usize,
+                        Option<usize>,
+                        i64,
+                        i64,
+                        i64,
+                        usize,
+                    )]|
                      -> Result<(), EngineError> {
                         accesses.borrow_mut().push(self.tcgen_tmem_access_footprint(
                             operation,
@@ -5308,32 +5351,66 @@ impl<M: EngineMode> WarpEngine<M> {
                         )?);
                         Ok(())
                     };
-                resolve_accesses(&mut record_runtime, &mut record_tmem)
-                    .map_err(|error| error.with_operation_context(operation))?;
-                let accesses = accesses.into_inner();
-                let shared_a_reads = shared_a_reads.into_inner();
-                if let (Some(key), Some(seed)) = (memo_key, issue_memo) {
-                    let entry = TcgenIssueMemoEntry {
-                        batches: accesses
-                            .iter()
-                            .map(TcgenBatchTemplate::from_batch)
-                            .collect(),
-                        shared_a_reads: shared_a_reads
-                            .iter()
-                            .map(TcgenBatchTemplate::from_batch)
-                            .collect(),
-                        _pins: seed.pins,
+                    let mut record_tmem_a = |access_kind: OperationKind,
+                                             buffer: &RuntimeBuffer,
+                                             logical_buffer: &str,
+                                             access_mode: TmemAccessMode,
+                                             lane_accesses: &[(
+                        usize,
+                        usize,
+                        Option<usize>,
+                        i64,
+                        i64,
+                        i64,
+                        usize,
+                    )]|
+                     -> Result<(), EngineError> {
+                        if pipeline_operation != TcgenPipelineOperation::Mma {
+                            return Err(EngineError::message("only MMA can have a TMEM-A read"));
+                        }
+                        tmem_a_reads
+                            .borrow_mut()
+                            .push(self.tcgen_tmem_access_footprint(
+                                operation,
+                                access_kind,
+                                buffer,
+                                logical_buffer,
+                                access_mode,
+                                lane_accesses,
+                            )?);
+                        Ok(())
                     };
-                    self.tcgen_issue_memo
-                        .lock()
-                        .expect("tcgen issue memo poisoned")
-                        .insert(key, entry);
+                    resolve_accesses(&mut record_runtime, &mut record_tmem, &mut record_tmem_a)
+                        .map_err(|error| error.with_operation_context(operation))?;
+                    let accesses = accesses.into_inner();
+                    let shared_a_reads = shared_a_reads.into_inner();
+                    let tmem_a_reads = tmem_a_reads.into_inner();
+                    if let (Some(key), Some(seed)) = (memo_key, issue_memo) {
+                        let entry = TcgenIssueMemoEntry {
+                            batches: accesses
+                                .iter()
+                                .map(TcgenBatchTemplate::from_batch)
+                                .collect(),
+                            shared_a_reads: shared_a_reads
+                                .iter()
+                                .map(TcgenBatchTemplate::from_batch)
+                                .collect(),
+                            tmem_a_reads: tmem_a_reads
+                                .iter()
+                                .map(TcgenBatchTemplate::from_batch)
+                                .collect(),
+                            _pins: seed.pins,
+                        };
+                        self.tcgen_issue_memo
+                            .lock()
+                            .expect("tcgen issue memo poisoned")
+                            .insert(key, entry);
+                    }
+                    (accesses, shared_a_reads, tmem_a_reads)
                 }
-                (accesses, shared_a_reads)
-            }
-        } else {
-            (Vec::new(), Vec::new())
-        };
+            } else {
+                (Vec::new(), Vec::new(), Vec::new())
+            };
         let shared_a_issue = if shared_a_reads.is_empty() {
             None
         } else {
@@ -5345,6 +5422,21 @@ impl<M: EngineMode> WarpEngine<M> {
                 shared_a_reads,
             )?)
         };
+        // PTX orders an MMA's read of A from tensor memory before the D write
+        // of every later MMA of the same issuing thread and CTA group,
+        // whatever its shape. That read is therefore its own pipeline
+        // operation, issued first so the MMA's own D access follows it.
+        let tmem_a_issue = if tmem_a_reads.is_empty() {
+            None
+        } else {
+            Some(TcgenWorkIssue::new(
+                operation.clone(),
+                cta_group,
+                TcgenPipelineOperation::MmaTmemARead,
+                mma_pipeline_class,
+                tmem_a_reads,
+            )?)
+        };
         let issue = TcgenWorkIssue::new(
             operation.clone(),
             cta_group,
@@ -5354,6 +5446,9 @@ impl<M: EngineMode> WarpEngine<M> {
         )?;
         {
             let _profile_timer = ProfileTimer::new(ProfileKind::TcgenBeforeEffect);
+            if let Some(issue) = &tmem_a_issue {
+                self.before_effect(Some(operation), OperationEffect::TcgenWorkIssue(issue))?;
+            }
             self.before_effect(Some(operation), OperationEffect::TcgenWorkIssue(&issue))?;
             if let Some(issue) = &shared_a_issue {
                 self.before_effect(Some(operation), OperationEffect::TcgenWorkIssue(issue))?;
@@ -5363,12 +5458,21 @@ impl<M: EngineMode> WarpEngine<M> {
             let _profile_timer = ProfileTimer::new(ProfileKind::TcgenNumericEffect);
             numeric_effect().map_err(|error| error.with_operation_context(operation))?
         };
+        if let Some(issue) = &tmem_a_issue {
+            self.kernel
+                .services()
+                .ordering()
+                .commit_tcgen_work_issue(issue)?;
+        }
         self.kernel
             .services()
             .ordering()
             .commit_tcgen_work_issue(&issue)?;
         {
             let _profile_timer = ProfileTimer::new(ProfileKind::TcgenAfterEffect);
+            if let Some(issue) = &tmem_a_issue {
+                self.after_effect(Some(operation), OperationEffect::TcgenWorkIssue(issue))?;
+            }
             self.after_effect(Some(operation), OperationEffect::TcgenWorkIssue(&issue))?;
             if let Some(issue) = &shared_a_issue {
                 self.kernel
@@ -8714,7 +8818,7 @@ mod tests {
                             1,
                             TcgenPipelineOperation::Store,
                             None,
-                            |_, _| Ok(()),
+                            |_, _, _| Ok(()),
                             || Ok(()),
                         )?;
                     }
