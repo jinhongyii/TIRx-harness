@@ -2421,6 +2421,23 @@ fn issue_mma_dense<A: Copy, const ASHIFT: bool, const MASKS: usize>(
                 "tcgen_sparse_m128_ashift_unmodeled",
             ));
         }
+        let layout = raw_tcgen05_cta1_dense_tmem_layout(
+            shape.0 / cta_group,
+            if cta_group == 1 {
+                format.weight_stationary()
+            } else {
+                format.metadata().is_none()
+            },
+        )?;
+        crate::runtime::raw_tcgen05_validate_half_lane_alignment(
+            layout,
+            destination[lane],
+            match a_source {
+                RawTcgenMmaA::Tmem(address) => Some(address),
+                RawTcgenMmaA::Shared(_) => None,
+            },
+            format.metadata(),
+        )?;
         Ok(shape)
     });
     let (m, n, transpose_a, transpose_b) = match shape {
@@ -2764,6 +2781,17 @@ fn issue_mma_f8f6f4<const ASHIFT: bool>(
         descriptor_layout,
     )?;
     let layout = raw_tcgen05_cta1_dense_tmem_layout(m, ws_mask.is_some())?;
+    crate::runtime::raw_tcgen05_validate_half_lane_alignment(
+        layout,
+        destination[lane],
+        // A non-K-major TMEM A is rejected where it is issued, not here.
+        if a_in_tmem {
+            u32::try_from(a[lane]).ok()
+        } else {
+            None
+        },
+        None,
+    )?;
     let column_mask = ws_mask
         .map(|bits| RawTcgenColumnMask::new(bits, m, n, descriptor[lane]))
         .transpose()?;

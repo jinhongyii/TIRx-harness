@@ -5478,6 +5478,37 @@ fn validate_raw_tcgen05_cta2_destination(
 /// NVIDIA's tcgen05 programming guide requires K-major A when sourced from
 /// TMEM. The SM100 UMMA wrappers enforce this for both CTA groups and formats.
 /// Shared-A transpose remains governed by its format-specific layout decoder.
+/// PTX ISA 9.7.18.10.5 ("Data Path Layout Organization"): the layouts that
+/// use only half of the datapath lanes (Layout F: M=64 `cta_group::1` non-`.ws`;
+/// Layout C: M=128 `cta_group::2` sparse) allow lane alignment 0 or 16 and "must
+/// use the same Tensor Memory lane alignment across matrices A, D and the
+/// sparsity metadata matrix".  The full-lane layouts (A, B, D, E, G) are
+/// aligned to lane 0 only, so no pairing constraint arises there.
+pub(crate) fn raw_tcgen05_validate_half_lane_alignment(
+    layout: RawTcgenDenseTmemLayout,
+    destination: u32,
+    a_tmem: Option<u32>,
+    metadata: Option<u32>,
+) -> Result<(), EngineError> {
+    if layout != RawTcgenDenseTmemLayout::F {
+        return Ok(());
+    }
+    let alignment = |address: u32| (address >> 16) & 0x1f;
+    for (name, address) in [("A", a_tmem), ("sparsity metadata", metadata)] {
+        let Some(address) = address else { continue };
+        if alignment(address) != alignment(destination) {
+            return Err(EngineError::message(format!(
+                "tcgen05.mma uses a half-datapath TMEM layout (Layout F/C), which requires the same TMEM lane alignment for A, D and sparsity metadata (PTX ISA 9.7.18.10.5); {name} at TMEM address {address:#010x} (lane {}, alignment {}) does not match D at {destination:#010x} (lane {}, alignment {}) and faults on hardware with CUDA_ERROR_MISALIGNED_ADDRESS",
+                address >> 16,
+                alignment(address),
+                destination >> 16,
+                alignment(destination),
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn raw_tcgen05_validate_tmem_a_transpose(transpose: bool) -> Result<(), EngineError> {
     if transpose {
         return Err(EngineError::message(
@@ -9205,5 +9236,38 @@ fn packed_fp4_atoms_preserve_every_nibble_and_signed_zero() {
             let code = if i % 2 == 0 { byte & 15 } else { byte >> 4 };
             assert_eq!(value.to_bits(), EXPECTED[usize::from(code)].to_bits());
         }
+    }
+}
+
+#[test]
+fn half_lane_layouts_require_matching_a_d_and_metadata_lane_alignment() {
+    use RawTcgenDenseTmemLayout::{D, E, F};
+    let lane = |lane: u32, column: u32| (lane << 16) | column;
+    // Layout F (and C): A or metadata at lane 0 with D at lane 16, either way.
+    let error = raw_tcgen05_validate_half_lane_alignment(F, lane(16, 8), Some(lane(0, 64)), None)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("0x00000040") && error.contains("0x00100008"), "{error}");
+    assert!(raw_tcgen05_validate_half_lane_alignment(F, lane(0, 8), Some(lane(16, 64)), None)
+        .is_err());
+    assert!(raw_tcgen05_validate_half_lane_alignment(F, lane(16, 8), None, Some(lane(0, 96)))
+        .is_err());
+    // Alignment is the lane within a 32-lane group, not the lane itself.
+    assert!(raw_tcgen05_validate_half_lane_alignment(F, lane(16, 8), Some(lane(48, 64)), None)
+        .is_ok());
+    assert!(raw_tcgen05_validate_half_lane_alignment(
+        F,
+        lane(16, 8),
+        Some(lane(16, 64)),
+        Some(lane(16, 96))
+    )
+    .is_ok());
+    assert!(raw_tcgen05_validate_half_lane_alignment(F, lane(0, 8), None, None).is_ok());
+    // Layouts that use every datapath lane have no half-lane pairing rule.
+    for layout in [D, E] {
+        assert!(
+            raw_tcgen05_validate_half_lane_alignment(layout, lane(0, 8), Some(lane(16, 64)), None)
+                .is_ok()
+        );
     }
 }
