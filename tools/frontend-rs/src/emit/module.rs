@@ -354,7 +354,7 @@ fn render_kernel(
     };
     let struct_fields = buffer_struct_fields(emitter);
     let mut shared_handle_fields: Vec<String> = Vec::new();
-    if backings.shared_virtual_end != 0 {
+    if !backings.shared_virtual_bases.is_empty() {
         shared_handle_fields.push("buffers".to_owned());
         if emitter.memory_candidates.shared {
             shared_handle_fields.push("raw_shared_candidates".to_owned());
@@ -712,7 +712,9 @@ fn backing_setup(
             "kernel:{kernel_name}:shared-memory virtual address span {shared_virtual_end} exceeds the {shared_descriptor_address_bits}-bit descriptor address space"
         ));
     }
-    if shared_virtual_end != 0 {
+    // A declared shared buffer needs the backing even at zero bytes: its views
+    // (e.g. an unused `smem_pool()`) still reference it.
+    if !shared_virtual_bases.is_empty() {
         setup.push(format!(
             "        let {SHARED_BACKING_FIELD} = Arc::new(allocate_cta_shared(&physical, topology, {shared_virtual_end}).map_err(|error| PyValueError::new_err(error.to_string()))?);"
         ));

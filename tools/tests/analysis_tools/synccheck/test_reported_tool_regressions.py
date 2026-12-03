@@ -122,3 +122,19 @@ def test_ws_instruction_predication_matches_branch_election():
     assert sorted((f.kind, f.message) for f in reports[0].findings) == sorted(
         (f.kind, f.message) for f in reports[1].findings
     )
+
+
+@txl.kernel()
+def unused_smem_pool(out: txl.Tensor((32,), "uint32")):
+    txl.device_entry(launch=txl.cuda.LaunchConfig(grid=1, block=32))
+    txl.smem_pool()  # declared, never allocated from: a zero-byte shared backing
+    txl.ptx.st.global_.b32(out.ptr_to([txl.thread_id()]), txl.cast(txl.thread_id(), "uint32"))
+
+
+def test_unused_smem_pool_is_checkable():
+    """Tool issue #32: a zero-byte shared backing still needs its generated handle."""
+    from tirx_harness import racecheck
+
+    for tool in (synccheck, racecheck):
+        report = tool(unused_smem_pool.func, inputs={"out": np.zeros(32, "uint32")})
+        report.require_clean()
