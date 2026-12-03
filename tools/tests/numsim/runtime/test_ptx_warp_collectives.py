@@ -161,6 +161,30 @@ def raw_ptx_match_redux_and_activemask(
 
 
 @T.function
+def raw_ptx_redux_disjoint_subgroups(
+    source: T.Tensor((32,), "float32"),
+    output: T.Tensor((32,), "float32"),
+):
+    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=32))
+    lane = T.cuda.lane_id()
+    subgroup_mask = T.uint32(0x11111111) << T.cast(lane % 4, "uint32")
+    T.ptx.redux_sync.max.f32(output[lane], source[lane], subgroup_mask)
+
+
+@T.function
+def raw_ptx_redux_after_first_warp_returns(
+    output: T.Tensor((64,), "uint32"),
+):
+    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=64))
+    lane = T.cuda.lane_id()
+    if T.cuda.warp_id() == 0:
+        return T.int32(0)
+    value = T.alloc_local((1,), "uint32")
+    T.ptx.redux_sync.add.u32(value[0], T.uint32(1), T.uint32(0xFFFFFFFF))
+    output[T.cuda.warp_id() * 32 + lane] = value[0]
+
+
+@T.function
 def raw_ptx_match_float_carriers(
     source32: T.Tensor((32,), "float32"),
     source64: T.Tensor((32,), "float64"),
@@ -479,3 +503,53 @@ def test_raw_ptx_movmatrix_b16_matches_register_fragment_transpose(tmp_path):
     )
 
     np.testing.assert_array_equal(result.outputs["output"], expected)
+
+
+def _disjoint_redux_arguments():
+    lanes = np.arange(32, dtype=np.float32)
+    source = lanes * np.float32(1.5) - np.float32(7)
+    expected = np.array(
+        [source[lane % 4 :: 4].max() for lane in range(32)], dtype=np.float32
+    )
+    return {"source": source, "output": np.zeros(32, dtype=np.float32)}, expected
+
+
+def test_raw_ptx_redux_reduces_each_disjoint_membermask_group(tmp_path):
+    arguments, expected = _disjoint_redux_arguments()
+    result = numsim.Engine().run(
+        numsim.transpile(raw_ptx_redux_disjoint_subgroups, cache_dir=tmp_path), arguments
+    )
+    np.testing.assert_array_equal(result.outputs["output"], expected)
+
+
+@pytest.mark.parametrize(
+    "checker", [_run_synccheck, _run_racecheck], ids=["synccheck", "racecheck"]
+)
+def test_raw_ptx_redux_disjoint_membermasks_are_clean_in_checkers(tmp_path, checker):
+    arguments, _ = _disjoint_redux_arguments()
+    checker(
+        raw_ptx_redux_disjoint_subgroups, arguments, cache_dir=tmp_path, max_workers=1
+    ).require_clean()
+
+
+def test_raw_ptx_redux_after_first_warp_returns_runs_only_in_second_warp(tmp_path):
+    result = numsim.Engine().run(
+        numsim.transpile(raw_ptx_redux_after_first_warp_returns, cache_dir=tmp_path),
+        {"output": np.zeros(64, dtype=np.uint32)},
+    )
+    np.testing.assert_array_equal(
+        result.outputs["output"],
+        np.concatenate((np.zeros(32, dtype=np.uint32), np.full(32, 32, dtype=np.uint32))),
+    )
+
+
+@pytest.mark.parametrize(
+    "checker", [_run_synccheck, _run_racecheck], ids=["synccheck", "racecheck"]
+)
+def test_raw_ptx_redux_after_first_warp_returns_is_clean_in_checkers(tmp_path, checker):
+    checker(
+        raw_ptx_redux_after_first_warp_returns,
+        {"output": np.zeros(64, dtype=np.uint32)},
+        cache_dir=tmp_path,
+        max_workers=1,
+    ).require_clean()

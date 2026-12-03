@@ -192,6 +192,61 @@ pub(crate) fn validate_warp_collective_participants(
     Ok(expected & launch_mask.bits())
 }
 
+/// Validate a `*.sync` collective whose lanes may name different member masks
+/// and return, for every active lane, the members of its own mask.
+///
+/// PTX requires agreement only within each member mask: every thread named in
+/// a mask must execute the instruction with that same mask, so disjoint
+/// subgroups of one warp may each run their own collective. Absent lanes are
+/// dropped as in [`validate_warp_collective_participants`]. Entries for
+/// inactive lanes are zero.
+pub(crate) fn validate_warp_collective_groups(
+    active_mask: WarpMask,
+    launch_mask: WarpMask,
+    participant_masks: &WarpValue<u32>,
+    operation: &crate::DiagnosticLabel,
+) -> Result<WarpValue<u32>, EngineError> {
+    if active_mask.is_empty() {
+        return Err(operation.engine_error(format_args!(" has no active lane")));
+    }
+    let mut groups = WarpValue::splat(0_u32);
+    for lane in active_mask {
+        let own = participant_masks[lane];
+        if own == 0 {
+            return Err(operation.engine_error(format_args!(" participant mask must not be zero")));
+        }
+        if own & (1_u32 << lane) == 0 {
+            return Err(operation.warp_collective_divergence_requiring_with_detail(
+                active_mask,
+                launch_mask,
+                format_args!(" executing lane {lane} is not in its member mask"),
+            ));
+        }
+        let members = own & launch_mask.bits();
+        if members & !active_mask.bits() != 0 {
+            return Err(operation.warp_collective_divergence_requiring_with_detail(
+                active_mask,
+                launch_mask,
+                format_args!(" participant mask names an inactive lane"),
+            ));
+        }
+        for member in WarpMask::from_bits(members) {
+            let actual = participant_masks[member];
+            if actual != own {
+                return Err(operation.warp_collective_divergence_requiring_with_detail(
+                    active_mask,
+                    launch_mask,
+                    format_args!(
+                        " participant masks disagree: lane {member} has 0x{actual:08x}, expected 0x{own:08x}"
+                    ),
+                ));
+            }
+        }
+        groups[lane] = members;
+    }
+    Ok(groups)
+}
+
 pub fn require_uniform_i64(
     values: &WarpValue<i64>,
     mask: WarpMask,
@@ -509,6 +564,26 @@ mod tests {
             validate_warp_collective_participants(WarpMask::FULL, WarpMask::FULL, &inconsistent, &label)
                 .unwrap_err();
         assert!(error.to_string().contains("participant masks disagree"));
+    }
+
+    #[test]
+    fn disjoint_member_masks_form_independent_groups() {
+        let label = crate::DiagnosticLabel::new("collective");
+        let masks = WarpValue::from_fn(|lane| 0x1111_1111_u32 << (lane % 4));
+        let groups = validate_warp_collective_groups(WarpMask::FULL, WarpMask::FULL, &masks, &label)
+            .unwrap();
+        for lane in 0..32 {
+            assert_eq!(groups[lane], 0x1111_1111_u32 << (lane % 4));
+        }
+        // A lane named by a mask must execute with that same mask.
+        let mixed = WarpValue::from_fn(|lane| if lane == 4 { 0x2222_2222 } else { masks[lane] });
+        let error =
+            validate_warp_collective_groups(WarpMask::FULL, WarpMask::FULL, &mixed, &label)
+                .unwrap_err();
+        assert!(error.to_string().contains("participant masks disagree"), "{error}");
+        // A named lane that is not executing is still an error.
+        let active = WarpMask::from_lanes(0..31).unwrap();
+        assert!(validate_warp_collective_groups(active, WarpMask::FULL, &masks, &label).is_err());
     }
 
     #[test]

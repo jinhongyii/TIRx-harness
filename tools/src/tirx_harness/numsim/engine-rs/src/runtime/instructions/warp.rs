@@ -7,7 +7,7 @@ use super::transport::engine;
 use super::{EngineError, ExecCtx, LaneMask, SiteId, WarpHandle, R};
 use crate::abi::v2::mem::MemoryType;
 use crate::runtime::warp_ops::{
-    validate_warp_collective_participants, warp_shuffle_ptx, warp_shuffle_source_mask,
+    validate_warp_collective_groups, validate_warp_collective_participants, warp_shuffle_ptx, warp_shuffle_source_mask,
     WarpShuffleMode,
 };
 use crate::{OperationKind, WarpMask, WarpValue, WARP_SIZE};
@@ -580,6 +580,11 @@ where
     T: ReduxType,
     Op: ReduxOperation<T::Scalar>,
 {
+    // A warp whose threads have all returned or branched away executes no
+    // `redux.sync`: no thread reaches it, so there is no collective to check.
+    if context.active_mask().into_inner().is_empty() {
+        return Ok(R::splat(<T::Scalar as crate::RuntimeScalar>::zero()));
+    }
     let operation = engine(warp).begin_optional_operation(
         context.into_inner(),
         site.get(),
@@ -587,21 +592,26 @@ where
         false,
     )?;
     let result = engine(warp).collective_numeric_operation(operation.as_ref(), || {
-        let members = validate_warp_collective_participants(
+        // Agreement is required only within each member mask, so disjoint
+        // subgroups of the warp each reduce their own members.
+        let groups = validate_warp_collective_groups(
             context.active_mask().into_inner(),
             context.launch_mask().into_inner(),
             member_masks.inner(),
             &crate::DiagnosticLabel::new("redux.sync"),
         )?;
-        let first = (0..WARP_SIZE)
-            .find(|lane| members & (1_u32 << lane) != 0)
-            .expect("validated member mask is nonempty");
-        let reduced = (first + 1..WARP_SIZE)
-            .filter(|lane| members & (1_u32 << lane) != 0)
-            .fold(values[first], |accumulator, lane| {
-                Op::combine(accumulator, values[lane])
-            });
-        Ok(R::splat(T::finish(reduced)))
+        let mut result = WarpValue::splat(<T::Scalar as crate::RuntimeScalar>::zero());
+        for lane in context.active_mask().into_inner() {
+            let members = groups[lane];
+            let first = members.trailing_zeros() as usize;
+            let reduced = (first + 1..WARP_SIZE)
+                .filter(|member| members & (1_u32 << member) != 0)
+                .fold(values[first], |accumulator, member| {
+                    Op::combine(accumulator, values[member])
+                });
+            result[lane] = T::finish(reduced);
+        }
+        Ok(R::from_inner(result))
     })?;
     engine(warp).finish_optional_operation(&operation)?;
     Ok(result)
