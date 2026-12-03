@@ -268,14 +268,17 @@ CASES = [
         (),
     ),
     # --- the protocol broken, and caught ---------------------------------
-    # Reads once and uses whatever it got: a single declared load names no
-    # write it is entitled to, and the declaration does not launder that.
+    # Reads once and uses whatever it got. The store and the load are both
+    # `.relaxed.cluster` on one aligned word inside one cluster, so they are
+    # morally strong (PTX ISA 8.7.1) and not a data race whichever ran first;
+    # the value the reader took is schedule-dependent, which is a protocol
+    # design question this checker does not answer (see the module docstring).
     (
         "read_once_no_retry",
         read_once,
         {"slot": (_u64, ()), "sink": (_u64, ())},
-        "error",
-        ("write_read",),
+        "clean",
+        (),
     ),
     # A relaxed wait orders nothing but its own word, so the separate payload
     # is unordered however the poll went.

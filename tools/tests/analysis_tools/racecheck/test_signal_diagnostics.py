@@ -10,23 +10,33 @@ from tvm_tirx.script import tirx as T
 
 
 def _raw_spin(*, ordered):
+    """A raw flag spin guarding a payload on a second address.
+
+    The flag pair is morally strong either way and never a race (PTX ISA
+    8.7.1); what `ordered` decides is whether the poll acquires a release, and
+    so whether the payload read is ordered after the payload write. The payload
+    is read with a strong load so the finding carries the spin-wait hint.
+    """
     store_order = "release" if ordered else "relaxed"
     rendezvous = "T.ptx.bar.sync(T.uint32(0), T.uint32(64))" if ordered else "T.evaluate(0)"
     return tvm_tirx.script.from_source(
         f"""
 @T.function
-def raw_spin(flag: T.Tensor((1,), "int32"), out: T.Tensor((1,), "int32")):
+def raw_spin(flag: T.Tensor((1,), "int32"), data: T.Tensor((1,), "int32"),
+             out: T.Tensor((1,), "int32")):
     T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=64))
     warp = T.cuda.warp_id()
     lane = T.cuda.lane_id()
     seen = T.alloc_local((1,), "int32")
     if warp == 0 and lane == 0:
+        data[0] = T.int32(41)
         T.ptx.st.{store_order}.gpu.global_.s32(flag.ptr_to([0]), T.int32(7))
     {rendezvous}
     if warp == 1 and lane == 0:
         seen[0] = 0
         while seen[0] != 7:
             T.ptx.ld.acquire.gpu.global_.s32(seen[0], flag.ptr_to([0]))
+        T.ptx.ld.relaxed.gpu.global_.s32(seen[0], data.ptr_to([0]))
         out[0] = seen[0]
 """,
         {"T": T},
@@ -34,7 +44,11 @@ def raw_spin(flag: T.Tensor((1,), "int32"), out: T.Tensor((1,), "int32")):
 
 
 def _inputs():
-    return {"flag": np.zeros(1, dtype=np.int32), "out": np.zeros(1, dtype=np.int32)}
+    return {
+        "flag": np.zeros(1, dtype=np.int32),
+        "data": np.zeros(1, dtype=np.int32),
+        "out": np.zeros(1, dtype=np.int32),
+    }
 
 
 def test_raw_spin_missing_hb_reports_race_with_conditional_wait_hint():
