@@ -428,6 +428,36 @@ impl<'a, 'b> Predicate<'a, 'b> {
                         self.emit(false_value)?,
                     ));
                 }
+                ("reinterpret", [value]) => {
+                    // Bit-cast between equal-width plain integer/float scalars.
+                    let source = dtype_of(value)?;
+                    let plain = |dtype: &str| {
+                        matches!(
+                            dtype,
+                            "int8" | "int16" | "int32" | "int64" | "uint8" | "uint16" | "uint32"
+                                | "uint64" | "float32" | "float64"
+                        )
+                    };
+                    fn bits(dtype: &str) -> &str {
+                        dtype.trim_start_matches(|c: char| c.is_ascii_alphabetic())
+                    }
+                    let floating = |dtype: &str| dtype.starts_with("float");
+                    if plain(&source)
+                        && plain(&dtype)
+                        && bits(&source) == bits(&dtype)
+                        && !(floating(&source) && floating(&dtype) && source != dtype)
+                    {
+                        let operand = self.emit(value)?;
+                        let source_rust = expr_rust_type(self.emitter.ctx.schema, &source)?;
+                        return Ok(format!(
+                            "({})",
+                            super::pure::reinterpret_atom(&operand, &source_rust, &rust)
+                        ));
+                    }
+                    return unsupported(format!(
+                        "a declared wait's predicate does not model reinterpret {source} -> {dtype}"
+                    ));
+                }
                 ("large_uint_imm", [high, low]) => {
                     let part = |value: &ObjectRef| -> AResult<u64> {
                         match value.downcast_ref::<IntImmObj>() {

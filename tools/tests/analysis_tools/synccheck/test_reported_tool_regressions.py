@@ -122,3 +122,48 @@ def test_ws_instruction_predication_matches_branch_election():
     assert sorted((f.kind, f.message) for f in reports[0].findings) == sorted(
         (f.kind, f.message) for f in reports[1].findings
     )
+
+
+def _reinterpret_wait_kernel(published, as_float):
+    """Consumer polls a word through ``reinterpret`` until its tag byte is 5."""
+
+    @txl.kernel()
+    def kernel(flag: txl.Tensor((2,), "int64")):
+        txl.device_entry(launch=txl.cuda.LaunchConfig(grid=2, block=32))
+        with txl.if_(txl.cta_id() == 0):
+            with txl.then_():
+                with txl.if_(txl.thread_id() == 0), txl.then_():
+                    txl.ptx.st.release.gpu.global_.s64(flag.ptr_to([0]), txl.int64(published))
+            with txl.else_():
+                with txl.if_(txl.thread_id() == 0), txl.then_():
+                    word = txl.local_scalar("int64", init=txl.int64(0))
+                    if as_float:
+                        # int64 -> float64 -> uint64 round trip of the same bits.
+                        bits = txl.reinterpret(txl.reinterpret(word, ty="float64"), ty="uint64")
+                    else:
+                        bits = txl.reinterpret(word, ty="uint64")
+                    tag = txl.cast((bits >> txl.uint64(8)) & txl.uint64(0xFF), "uint32")
+                    txl.cuda.wait_until(
+                        word, flag.ptr_to([0]), tag == txl.uint32(5), scope="gpu"
+                    )
+                    txl.ptx.st.global_.s64(flag.ptr_to([1]), word)
+
+    return kernel
+
+
+@pytest.mark.parametrize("as_float", [False, True])
+def test_wait_predicate_models_reinterpret(as_float):
+    """A bit-cast in a declared wait's predicate is modeled, not unsupported."""
+    report = synccheck(
+        _reinterpret_wait_kernel(0x500, as_float).func, {"flag": np.zeros(2, np.int64)}
+    )
+    assert report.verdict == "clean", report.findings
+
+
+def test_wait_predicate_reinterpret_is_evaluated():
+    """The modeled predicate really discriminates: a wrong tag never satisfies it."""
+    report = synccheck(
+        _reinterpret_wait_kernel(0x400, False).func, {"flag": np.zeros(2, np.int64)}
+    )
+    assert report.verdict != "clean"
+    assert not any(f.kind == "analysis_incomplete" for f in report.findings), report.findings
