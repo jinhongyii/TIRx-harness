@@ -7119,6 +7119,9 @@ fn commit_staged_accesses<'a>(
     }
 }
 
+/// Segment owner index of a write that carries no logical buffer.
+const ANONYMOUS_ALIAS_WRITER: usize = usize::MAX;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AliasWriter {
     logical_buffer: Option<Arc<str>>,
@@ -7609,10 +7612,14 @@ impl AliasTracker {
         });
         let operation = batch.operation().id();
         let Some(logical_buffer) = batch.logical_buffer() else {
-            // Alias advisories require both logical buffer identities. Avoid
-            // scanning every lane merely to rediscover that an anonymous
-            // access can neither produce nor consume one.
+            // Alias advisories require both logical buffer identities, so an
+            // anonymous access can neither produce nor consume one. A write
+            // still replaces the physical bytes: it must end the provenance
+            // of any named earlier writer it overwrites.
             crate::profile_count(ProfileKind::RaceAliasNoLogicalBuffer);
+            if descriptor.kind().writes() {
+                self.observe_anonymous_write(space, operation, batch.lane_spans().map(|(_, span)| span));
+            }
             return;
         };
         let common_allocation_range = geometry
@@ -7768,6 +7775,36 @@ impl AliasTracker {
         }
     }
 
+    /// An unnamed write (for example an asynchronous bulk copy through a raw
+    /// shared address) replaces the bytes without belonging to any logical
+    /// buffer. Later named reads must not be attributed to an earlier named
+    /// writer of bytes it overwrote, so record an anonymous owner. Allocations
+    /// that no named access has touched hold no provenance to end.
+    fn observe_anonymous_write(
+        &mut self,
+        space: PhysicalAccessSpace,
+        operation: &DynamicOpId,
+        spans: impl Iterator<Item = PhysicalByteSpan>,
+    ) {
+        let writer = AliasWriterRef {
+            logical_buffer: None,
+            operation,
+        };
+        let mut retained_writer = None;
+        for span in spans {
+            let Some(writers) = self.last_writers.get_mut(&(space, span.allocation())) else {
+                continue;
+            };
+            writers.overwrite_writer(
+                ANONYMOUS_ALIAS_WRITER,
+                span.byte_offset(),
+                span.byte_end(),
+                writer,
+                &mut retained_writer,
+            );
+        }
+    }
+
     fn observe_batch(&mut self, batch: &PhysicalAccessBatch) {
         self.observe(
             batch.operation().shared_id(),
@@ -7801,6 +7838,13 @@ impl AliasTracker {
             return;
         }
         let Some(logical_buffer) = logical_buffer else {
+            if descriptor.kind().writes() {
+                self.observe_anonymous_write(
+                    space,
+                    operation.as_ref(),
+                    lanes.iter().flat_map(|lane| lane.footprint().spans().iter().copied()),
+                );
+            }
             return;
         };
         let common_allocation_range = common_lane_allocation_range(lanes);

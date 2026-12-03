@@ -260,10 +260,30 @@ impl<'a> Emitter<'a> {
                 best = *position;
             }
         }
+        // The projected pointer is the start of the source view, not of its
+        // backing: a view declared `byte_offset` bytes into the backing
+        // (`T.ptr_byte_offset(root.data, byte_offset)`) has a data pointer that
+        // already carries that offset. Index the root in bytes.
+        let source_byte_offset = match source_plan {
+            Some(plan) => {
+                if plan.layout.dynamic_elem_offset.is_some()
+                    || plan.layout.dynamic_layout_elem_offset.is_some()
+                {
+                    return unsupported(format!(
+                        "buffer:{}:data pointer of a view with a runtime byte offset is not implemented",
+                        plan.name
+                    ));
+                }
+                plan.layout.elem_offset * plan.layout.itemsize
+            }
+            None => 0,
+        };
         let root_buffer = self.buffers[best].0.clone();
         let reference = self.buffer_ref(&root_buffer)?;
         Ok(RustValue::new(
-            format!("PhysicalPtr::new({reference}.clone(), WarpValue::splat(0_i64), 1)"),
+            format!(
+                "PhysicalPtr::new({reference}.clone(), WarpValue::splat({source_byte_offset}_i64), 1)"
+            ),
             "PhysicalPtr",
             Uniformity::Uniform,
         ))

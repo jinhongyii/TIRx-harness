@@ -706,6 +706,68 @@ def test_bulk_s2s_cluster_flags_the_unwaited_consumer(raw_async_cache):
     assert finding["prior"]["operation"]["global_warp_id"] == 1
 
 
+@T.function
+def bulk_s2s_cluster_overwrites_stale_alias(
+    source: T.Tensor((16,), "uint8"), output: T.Tensor((16,), "uint8")
+):
+    """The landing view reuses bytes the receiver last wrote through another view.
+
+    CTA 1 stores through `stale`; CTA 0's bulk push then overwrites the same
+    bytes through a raw `mapa` address, and CTA 1 reads them through `landing`
+    after waiting on the completion barrier. The pushed bytes replaced the
+    stale store, so no read observes the old name's data.
+    """
+
+    T.device_entry(launch=T.cuda.LaunchConfig(grid=2, block=32, cluster=2))
+    cta = T.cuda.cluster_cta_id("x")
+    lane = T.cuda.lane_id()
+    staging = T.alloc_shared((16,), "uint8")
+    pool = T.alloc_shared((16,), "uint8")
+    stale = T.decl_tensor(pool.data, ty_args=[T.Tensor((16,), "uint8", scope="shared")])
+    landing = T.decl_tensor(pool.data, ty_args=[T.Tensor((16,), "uint8", scope="shared")])
+    barrier = T.alloc_shared((1,), "uint64")
+    remote_landing_bits = T.alloc_local((1,), "uint64")
+    remote_barrier_bits = T.alloc_local((1,), "uint64")
+    T.ptx.mapa.u64(remote_landing_bits[0], landing.ptr_to([0]), T.uint32(1))
+    T.ptx.mapa.u64(remote_barrier_bits[0], barrier.ptr_to([0]), T.uint32(1))
+    remote_landing: T.let[
+        T.Var(name="stale_alias_remote_landing", ty=PtrType(PrimType("uint8"), "shared"))
+    ] = T.reinterpret(remote_landing_bits[0], ty=PtrType(PrimType("uint8"), "shared"))
+    remote_barrier: T.let[
+        T.Var(name="stale_alias_remote_barrier", ty=PtrType(PrimType("uint64"), "shared"))
+    ] = T.reinterpret(remote_barrier_bits[0], ty=PtrType(PrimType("uint64"), "shared"))
+    if lane == 0:
+        T.ptx.mbarrier.init.shared.b64(T.address_of(barrier[0]), 1)
+    if (cta == 1) and (lane < 16):
+        stale[lane] = T.uint8(255)
+    T.ptx.fence.proxy.async_.shared__cluster()
+    T.ptx.fence.mbarrier_init.release.cluster()
+    T.cuda.cluster_sync()
+    if (cta == 0) and (lane < 16):
+        staging[lane] = source[lane]
+    T.cuda.warp_sync()
+    if (cta == 0) and (lane == 0):
+        T.ptx.fence.proxy.async_.shared__cta()
+        T.ptx.mbarrier.arrive.expect_tx.shared__cluster.b64(remote_barrier, 16)
+        T.ptx[_BULK_S2C](remote_landing, staging.ptr_to([0]), 16, remote_barrier)
+    if (cta == 1) and (lane == 0):
+        T.cuda.mbarrier_wait(T.address_of(barrier[0]), 0)
+        for element in T.serial(16):
+            output[element] = landing[element]
+    T.cuda.cluster_sync()
+
+
+def test_bulk_s2s_cluster_overwrite_ends_stale_alias_provenance(raw_async_cache):
+    report = racecheck(
+        bulk_s2s_cluster_overwrites_stale_alias,
+        inputs=_dsmem_inputs(),
+        cache_dir=raw_async_cache,
+    )
+
+    _assert_clean(report)
+    assert report.native_payload["advisories"] == [], report.native_payload["advisories"]
+
+
 @pytest.mark.parametrize(
     "kernel",
     [bulk_s2s_cluster_waited, bulk_s2s_cluster_unwaited],
