@@ -487,6 +487,20 @@ pub fn inspect_buffer_layout(
                     ))
                 }
                 Some(value) if value % itemsize == 0 => (value / itemsize, None),
+                // A shared allocation starts at least 16-byte aligned, so a
+                // constant offset that is not a multiple of an element of at
+                // most 16 bytes is misaligned on the device whatever the base.
+                Some(value) if (scope == "shared" || scope == "shared.dyn") && itemsize <= 16 => {
+                    return Err(Failure::InvalidKernel {
+                        message: format!(
+                            "buffer `{name}` is placed at byte offset {value} of its shared allocation, \
+                             which is not a multiple of its {itemsize}-byte element; the access is \
+                             misaligned (give the allocation align={itemsize} or place it at an \
+                             aligned offset)"
+                        ),
+                        span: None,
+                    })
+                }
                 Some(value) => {
                     return unsupported(format!(
                         "buffer:{name}:byte offset {value} is not a multiple of the {itemsize}-byte element"

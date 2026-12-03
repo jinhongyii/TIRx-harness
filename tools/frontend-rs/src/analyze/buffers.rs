@@ -8,7 +8,11 @@ use tvm_tirx::ir::{CallObj, Expr, Op, Stmt, Var};
 use tvm_tirx::tvm_ffi::object::ObjectRef;
 
 
-use super::util::{as_buffer, buffer_name, buffer_ref, ffi_text, oref, same, unsupported, AResult, IdMap};
+use super::util::{
+    as_buffer, buffer_name, buffer_ref, ffi_text, node_span, oref, same, span_json, unsupported,
+    AResult, IdMap, Json,
+};
+
 
 /// Name of the op called by a `Call` node, if the callee is an `Op`.
 pub fn call_op_name(call: &CallObj) -> AResult<Option<String>> {
@@ -21,22 +25,29 @@ pub fn call_op_name(call: &CallObj) -> AResult<Option<String>> {
 pub struct BufferBindings {
     /// `(buffer, data)` in declaration order.
     pub declarations: Vec<(Var, Expr)>,
+    /// The source span of each view's last declaration.
+    pub declaration_spans: IdMap<Json>,
     storage_keys: RefCell<IdMap<ObjectRef>>,
 }
 
 impl BufferBindings {
     pub(crate) fn build(statements: &[Stmt]) -> AResult<Self> {
         let mut declarations = Vec::new();
+        let mut declaration_spans = IdMap::default();
         for statement in statements {
             let Some((tensor, decl)) = tensor_decl(statement)? else {
                 continue;
             };
             if let TensorDecl::View(data) = decl {
+                if let Some(span) = span_json(node_span(&oref(statement.clone())).as_ref()) {
+                    declaration_spans.set(buffer_ref(&tensor), span);
+                }
                 declarations.push((tensor, data));
             }
         }
         Ok(Self {
             declarations,
+            declaration_spans,
             storage_keys: RefCell::new(IdMap::default()),
         })
     }

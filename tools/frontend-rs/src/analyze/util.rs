@@ -56,6 +56,14 @@ pub enum Failure {
         /// The launch region's source span.
         span: Option<Json>,
     },
+    /// A buffer declaration that is provably invalid on every GPU, such as a
+    /// view at a byte offset its element type cannot be addressed at; raised
+    /// as `InvalidKernelError`.
+    InvalidKernel {
+        message: String,
+        /// The declaration's source span.
+        span: Option<Json>,
+    },
     /// A call, node or form the frontend has no rule for, or an inconsistency
     /// between its own analysis and emission; raised as `NumSimBuildError`.
     NotCovered(String),

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import (
+    InvalidKernelError,
     InvalidLaunchError,
     NumSimBuildError,
     UnmodeledTIRxFormError,
@@ -128,6 +129,12 @@ def raise_failure(payload: dict[str, Any]) -> None:
         from .source_map import deserialize_source_span
 
         raise InvalidLaunchError(
+            message, source_span=deserialize_source_span(payload.get("span"))
+        ) from None
+    if payload.get("kind") == "invalid_kernel":
+        from .source_map import deserialize_source_span
+
+        raise InvalidKernelError(
             message, source_span=deserialize_source_span(payload.get("span"))
         ) from None
     if payload.get("kind") == "unsupported":

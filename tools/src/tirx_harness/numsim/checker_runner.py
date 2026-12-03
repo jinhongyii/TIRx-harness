@@ -17,7 +17,12 @@ import tvm_ffi
 from tvm_tirx import ir, tirx
 
 from .bindings import PreparedBindings, prepare_bindings
-from .errors import InvalidLaunchError, NumSimExecutionError, UnsupportedTIRxError
+from .errors import (
+    InvalidKernelError,
+    InvalidLaunchError,
+    NumSimExecutionError,
+    UnsupportedTIRxError,
+)
 from .host_abi import HostAbiContract, HostBindingSlot, build_host_abi
 from .transpiler.frontend import _extract_topology
 from .transpiler.source_map import (
@@ -744,6 +749,39 @@ def _frontend_incomplete_payload(
     )
 
 
+def _invalid_kernel_payload(
+    checker: NativeChecker,
+    error: InvalidKernelError,
+    *,
+    source_anchor: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """An ``error`` verdict for a declaration the device cannot execute correctly."""
+
+    details: dict[str, Any] = {
+        "kind": "invalid_kernel",
+        "status": "error",
+        "message": str(error),
+    }
+    declaration_span = serialize_source_span(error.source_span)
+    if _serialized_source_span_has_line(declaration_span):
+        details["source_anchor"] = {
+            "scope": "operation",
+            "kernel_index": 0,
+            "source_text": "shared allocation",
+            "source_span": declaration_span,
+        }
+    elif source_anchor is not None and _native_diagnostic_has_source_line(source_anchor):
+        details["source_anchor"] = copy.deepcopy(source_anchor)
+    return _not_started_payload(
+        checker,
+        verdict="error",
+        findings=[details],
+        incomplete=[],
+        termination="invalid_kernel",
+        source_anchor=source_anchor,
+    )
+
+
 def _invalid_launch_payload(
     checker: NativeChecker,
     error: InvalidLaunchError,
@@ -872,6 +910,14 @@ def run_native_checker(
         )
         launch_scalar_dtypes = {**shape_scalar_dtypes, **launch_scalar_dtypes}
         module = transpile_native_checker_artifact(checker, concrete_func, cache_dir=cache_dir)
+    except InvalidKernelError as error:
+        return NativeCheckerRun(
+            module=None,
+            bindings=None,
+            payload=_invalid_kernel_payload(
+                checker, error, source_anchor=_primfunc_source_anchor(func)
+            ),
+        )
     except InvalidLaunchError as error:
         return NativeCheckerRun(
             module=None,

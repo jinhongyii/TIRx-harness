@@ -33,6 +33,8 @@ pub struct Ctx<'a> {
     layouts: RefCell<IdMap<LayoutInfo>>,
     /// Byte offsets of declared views from their storage roots.
     view_byte_offsets: RefCell<IdMap<Expr>>,
+    /// Source spans of declared views, to locate a provably invalid one.
+    view_spans: RefCell<IdMap<util::Json>>,
     pub decoding: crate::decode::Cache,
 }
 
@@ -43,6 +45,7 @@ impl<'a> Ctx<'a> {
             analyzer: Analyzer::new(),
             layouts: RefCell::new(IdMap::default()),
             view_byte_offsets: RefCell::new(IdMap::default()),
+            view_spans: RefCell::new(IdMap::default()),
             decoding: crate::decode::Cache::default(),
         })
     }
@@ -63,7 +66,17 @@ impl<'a> Ctx<'a> {
             buffer,
             bindings,
             byte_offset,
-        )?;
+        )
+        .map_err(|failure| match failure {
+            util::Failure::InvalidKernel {
+                message,
+                span: None,
+            } => util::Failure::InvalidKernel {
+                message,
+                span: self.view_spans.borrow().get(&key).cloned(),
+            },
+            failure => failure,
+        })?;
         self.layouts.borrow_mut().insert(key, info.clone());
         Ok(info)
     }
@@ -71,6 +84,12 @@ impl<'a> Ctx<'a> {
     /// Record the view byte offsets `bindings` declare, for layout inspection.
     pub fn record_tensor_decls(&self, bindings: &buffers::BufferBindings) -> AResult<()> {
         let mut offsets = self.view_byte_offsets.borrow_mut();
+        let mut spans = self.view_spans.borrow_mut();
+        for (view, _) in &bindings.declarations {
+            if let Some(span) = bindings.declaration_spans.get(&buffer_ref(view)) {
+                spans.set(buffer_ref(view), span.clone());
+            }
+        }
         for (view, _) in &bindings.declarations {
             // A view rooted at a pointer is addressed by evaluating its data
             // expression, which already carries every offset to that pointer.

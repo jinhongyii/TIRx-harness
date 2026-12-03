@@ -45,6 +45,19 @@ class NumSimExecutionError(NumSimError):
     """Raised when a compiled NumSim artifact fails during execution."""
 
 
+class InvalidKernelError(NumSimExecutionError):
+    """Raised for a declaration that is provably invalid on every GPU.
+
+    Nothing is simulated; ``source_span`` is the declaration that is invalid,
+    such as a shared buffer placed at a byte offset its element type cannot be
+    addressed at.
+    """
+
+    def __init__(self, message: str, *, source_span: Any = None) -> None:
+        super().__init__(message)
+        self.source_span = source_span
+
+
 class InvalidLaunchError(NumSimExecutionError):
     """Raised for a kernel launch CUDA provably rejects on the target architecture.
 

@@ -22,6 +22,7 @@ from .cases import (
     TensorMap,
 )
 from .errors import (
+    InvalidKernelError,
     InvalidLaunchError,
     NumSimBuildError,
     NumSimError,
@@ -38,6 +39,7 @@ __all__ = [
     "Engine",
     "ExecutionAssumptions",
     "Im2col",
+    "InvalidKernelError",
     "InvalidLaunchError",
     "NativeAnalysisResult",
     "NumSimBuildError",

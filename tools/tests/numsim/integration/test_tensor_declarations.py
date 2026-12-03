@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from tirx_harness import numsim
-from tirx_harness.numsim.errors import UnsupportedTIRxError
+from tirx_harness.numsim.errors import InvalidKernelError, UnsupportedTIRxError
 from tvm_tirx.ir import PtrType
 from tvm_tirx.script import tirx as T
 from tvm_tirx.tirx.layout import Axis, S, TileLayout
@@ -54,7 +54,9 @@ def misaligned_view(output: T.Tensor((32,), "float32")):
 
 
 def test_views_between_elements_are_rejected(tmp_path):
-    with pytest.raises(UnsupportedTIRxError, match="not a multiple of the 4-byte element"):
+    # A shared view between elements is a kernel bug on every GPU, so it is an
+    # InvalidKernelError (checkers report an error), not a coverage gap.
+    with pytest.raises(InvalidKernelError, match="not a multiple of its 4-byte element"):
         numsim.transpile(misaligned_view, cache_dir=tmp_path)
 
 
