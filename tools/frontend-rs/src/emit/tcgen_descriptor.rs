@@ -230,6 +230,11 @@ const N16: &[i64] = &[
     16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256,
 ];
 const N32: &[i64] = &[32, 64, 96, 128, 160, 192, 224, 256];
+// Weight-stationary (.ws) M=32 shapes: PTX Table 48 lists N in {64, 128, 256}
+// dense and {64, 128} sparse. Only `.ws` MMAs may issue M=32; the descriptor
+// encoder cannot see the consumer, so each MMA decoder rejects M=32 for non-.ws.
+const N_WS_DENSE: &[i64] = &[64, 128, 256];
+const N_WS_SPARSE: &[i64] = &[64, 128];
 const N_I8_CTA1: &[i64] = &[
     8, 16, 24, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256,
 ];
@@ -241,6 +246,14 @@ const SHAPE_ENCODINGS: &[(&str, i64, i64, i64, bool, &[i64])] = &[
     ("f16", 1, 128, 16, false, N8),
     ("f16", 1, 64, 32, true, N8),
     ("f16", 1, 128, 32, true, N8),
+    ("f16", 1, 32, 16, false, N_WS_DENSE),
+    ("f16", 1, 32, 32, true, N_WS_SPARSE),
+    ("tf32", 1, 32, 8, false, N_WS_DENSE),
+    ("tf32", 1, 32, 16, true, N_WS_SPARSE),
+    ("f8f6f4", 1, 32, 32, false, N_WS_DENSE),
+    ("f8f6f4", 1, 32, 64, true, N_WS_SPARSE),
+    ("i8", 1, 32, 32, false, N_WS_DENSE),
+    ("i8", 1, 32, 64, true, N_WS_SPARSE),
     ("f16", 2, 128, 16, false, N16),
     ("f16", 2, 256, 16, false, N16),
     ("f16", 2, 128, 32, true, N16),

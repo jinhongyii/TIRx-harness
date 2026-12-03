@@ -3135,6 +3135,13 @@ fn decode_raw_tcgen_f8f6f4_instruction_descriptor(
             "raw f8f6f4 sparse K=128 is invalid: PTX Table 51 defines K bit 29 only for dense K=64",
         ));
     }
+    // SM107 raises an illegal instruction for tcgen05.mma.ws with dense FP8
+    // K=64 (bit 29), while K=32 runs; no accepted .ws form encodes K=64.
+    if k == 64 && weight_stationary {
+        return Err(EngineError::message(
+            "tcgen05.mma.ws with dense f8f6f4 K=64 (descriptor bit 29) is invalid: SM107 raises an illegal instruction for the weight-stationary form; issue K=32 .ws MMAs or use the non-.ws K=64 form",
+        ));
+    }
     if k == 64
         && !sparse
         && (a_format.format().width_bits != 8 || b_format.format().width_bits != 8)
@@ -8702,6 +8709,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!((decoded.m, decoded.n, decoded.k), (256, 128, 64));
+    }
+
+    #[test]
+    fn f8f6f4_weight_stationary_rejects_k64_but_accepts_k32() {
+        // SM107 raises an illegal instruction for dense FP8 .ws with bit 29.
+        let k32 = f8f6f4_descriptor(1, 1, 0, 128, 64);
+        let decode = |descriptor| {
+            decode_raw_tcgen_f8f6f4_instruction_descriptor(
+                descriptor,
+                RawTcgenNarrowFormat::E5M2,
+                RawTcgenNarrowFormat::E4M3,
+                false,
+                1,
+                true,
+                true,
+                false,
+            )
+        };
+        let decoded = decode(k32 & !(1 << 29)).unwrap();
+        assert_eq!((decoded.m, decoded.n, decoded.k), (128, 64, 32));
+        let error = decode(k32 | (1 << 29)).unwrap_err().to_string();
+        assert!(error.contains("tcgen05.mma.ws") && error.contains("K=64"), "{error}");
     }
 
     #[test]
