@@ -508,7 +508,12 @@ pub fn dense_mma_variant(
     } else {
         0xE080004F
     };
-    if kind == "kind::f8f6f4" {
+    // Bit 29 ("K dimension") does not select a variant. A non-.ws descriptor
+    // that sets it for a kind other than dense f8f6f4 is a provable runtime
+    // error that the engine names, and the architecture is only known during
+    // artifact emission, so do not turn it into an unsupported construct here.
+    // The .ws forms keep their existing handling.
+    if kind == "kind::f8f6f4" || !weight_stationary {
         reserved_mask &= !(1 << 29);
     }
     if sparse {

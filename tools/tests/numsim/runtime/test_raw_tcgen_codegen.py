@@ -3091,7 +3091,7 @@ def test_raw_tcgen_f8f6f4_cta2_sm100_rejects_sm107_k64_bit(arch, tmp_path):
     engine.run(module, {"descriptor": 0x10040490})
     with pytest.raises(
         numsim.NumSimExecutionError,
-        match="descriptor must encode dense F32/E5M2/E5M2",
+        match=r"sets bit 29 \(K dimension: dense K=64\)",
     ):
         engine.run(module, {"descriptor": 0x30040490})
 

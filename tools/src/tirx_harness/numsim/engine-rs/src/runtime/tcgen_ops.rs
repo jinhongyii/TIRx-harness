@@ -872,6 +872,25 @@ impl RawTcgenMatrixDescriptorLayout {
     }
 }
 
+/// PTX ISA Table 51 defines instruction-descriptor bit 29 ("K dimension") only
+/// for dense `.kind::f8f6f4` on SM107, where it selects K=64. Every other dense
+/// kind keeps it reserved, so a set bit is a provably invalid descriptor and is
+/// reported by name rather than as a generic format mismatch. The weight-
+/// stationary forms keep their own reserved-bit handling.
+pub(crate) fn reject_reserved_k_dimension_bit(
+    descriptor: u32,
+    weight_stationary: bool,
+    kind: &str,
+) -> Result<(), EngineError> {
+    if weight_stationary || descriptor & (1_u32 << 29) == 0 {
+        return Ok(());
+    }
+    Err(EngineError::message(format!(
+        "raw {kind} tcgen05.mma descriptor sets bit 29 (K dimension), which is reserved for this kind; \
+         PTX ISA Table 51 defines it only as dense K=64 for .kind::f8f6f4 on sm_107a/sm_107f"
+    )))
+}
+
 fn decode_raw_tcgen_matrix_descriptor(
     descriptor: u64,
 ) -> Result<RawTcgenMatrixDescriptor, EngineError> {
@@ -3118,6 +3137,13 @@ fn decode_raw_tcgen_f8f6f4_instruction_descriptor(
         )));
     }
     let d_format = u32::from(!d_f16);
+    if !supports_k64 && !weight_stationary && !sparse && descriptor & (1_u32 << 29) != 0 {
+        return Err(EngineError::message(
+            "raw f8f6f4 tcgen05.mma descriptor sets bit 29 (K dimension: dense K=64), which is \
+             reserved on sm_100/sm_103; dense K=64 needs an sm_107a or sm_107f target \
+             (a kernel with no backend_config arch is modeled as sm_100a)",
+        ));
+    }
     // Bit 29 selects SM107 K=64; WS independently owns bits 30..31.
     let reserved_high_mask = (if weight_stationary { 0 } else { 0x3_u32 << 30 })
         | (if supports_k64 { 0 } else { 1_u32 << 29 });
@@ -3309,6 +3335,7 @@ fn decode_raw_tcgen_tf32_instruction_descriptor(
     weight_stationary: bool,
     sparse: bool,
 ) -> Result<RawTcgenDenseInstructionDescriptor, EngineError> {
+    reject_reserved_k_dimension_bit(descriptor, weight_stationary, "TF32")?;
     if (descriptor & 4 != 0) != sparse
         || descriptor & (if sparse { 0xa } else { 0xf }) != 0
         || descriptor & (1_u32 << 6) != 0
@@ -3359,6 +3386,7 @@ fn decode_raw_tcgen_b16_instruction_descriptor(
     weight_stationary: bool,
     sparse: bool,
 ) -> Result<RawTcgenDenseInstructionDescriptor, EngineError> {
+    reject_reserved_k_dimension_bit(descriptor, weight_stationary, "f16")?;
     let a_format = (descriptor >> 7) & 7;
     let b_format = (descriptor >> 10) & 7;
     if (descriptor & 4 != 0) != sparse
@@ -8671,7 +8699,9 @@ mod tests {
             false,
         )
         .unwrap_err();
-        assert!(sm100_error.to_string().contains("must encode dense"));
+        assert!(sm100_error
+            .to_string()
+            .contains("sets bit 29 (K dimension: dense K=64)"));
 
         let k32_descriptor = descriptor & !(1 << 29);
         for supports_k64 in [false, true] {

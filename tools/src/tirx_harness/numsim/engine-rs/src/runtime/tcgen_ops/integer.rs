@@ -68,6 +68,7 @@ pub(crate) fn raw_tcgen05_integer_shape(
 ) -> Result<(usize, usize, bool, bool), EngineError> {
     // PTX 9.4 Table 51: both integer kinds accumulate in S32; their
     // operand encodings and saturation permissions differ.
+    reject_reserved_k_dimension_bit(descriptor, weight_stationary, "integer")?;
     let mut reserved = if weight_stationary {
         0x2080004f
     } else {
