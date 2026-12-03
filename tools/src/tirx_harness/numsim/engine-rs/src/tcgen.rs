@@ -394,11 +394,12 @@ impl TcgenLifecycleHub {
                 "TMEM access column range overflow",
             )
         })?;
-        if columns == 0 || end > TMEM_COLUMN_CAPACITY {
+        if columns == 0 || end > self.columns {
             return Err(TmemAccessError::new(
                 TmemAccessErrorKind::OutOfBounds,
                 format!(
-                    "TMEM access columns [{column}, {end}) are outside [0, {TMEM_COLUMN_CAPACITY})"
+                    "TMEM access columns [{column}, {end}) are outside [0, {})",
+                    self.columns
                 ),
             ));
         }
