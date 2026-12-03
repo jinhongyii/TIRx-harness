@@ -848,7 +848,7 @@ pub fn raw_tcgen05_st_register(
     Ok(())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct RawTcgenMatrixDescriptor {
     start_address: usize,
     leading_byte_offset: usize,
@@ -857,6 +857,10 @@ struct RawTcgenMatrixDescriptor {
     swizzle_bits: usize,
     swizzle_atom_bytes: usize,
     swizzle_xor_shift: usize,
+    /// Descriptor bits 49-51 (PTX "matrix base offset"): the swizzle pattern
+    /// starts at an address whose `(addr >> 7) & 7` equals this value, so the
+    /// pattern's row phase is the absolute 128B-row index minus this offset.
+    base_offset: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -897,7 +901,8 @@ fn decode_raw_tcgen_matrix_descriptor_for_layout(
     let ldo_reserved_mask = start_reserved_mask << 16;
     if descriptor & start_reserved_mask != 0
         || descriptor & ldo_reserved_mask != 0
-        || descriptor & (((1_u64 << 13) - 1) << 48) != 0
+        || descriptor & (1_u64 << 48) != 0
+        || descriptor & (((1_u64 << 9) - 1) << 52) != 0
     {
         return Err(EngineError::message(
             "tcgen05 shared-memory matrix descriptor uses unsupported reserved/base/LBO-mode bits",
@@ -917,6 +922,15 @@ fn decode_raw_tcgen_matrix_descriptor_for_layout(
             )));
         }
     };
+    // PTX 9.7.18.3.1: bits 49-51 are the matrix base offset, valid for every
+    // swizzle mode except no-swizzle (where there is no pattern to offset).
+    let base_offset = usize::try_from((descriptor >> 49) & 0x7)
+        .map_err(|_| EngineError::message("matrix descriptor base offset conversion failed"))?;
+    if base_offset != 0 && swizzle_bits == 0 {
+        return Err(EngineError::message(
+            "tcgen05 shared-memory matrix descriptor has a nonzero base offset without swizzling",
+        ));
+    }
     let start_address = usize::try_from(descriptor & field_mask)
         .map_err(|_| EngineError::message("matrix descriptor start conversion failed"))?
         << 4;
@@ -937,6 +951,7 @@ fn decode_raw_tcgen_matrix_descriptor_for_layout(
         swizzle_bits,
         swizzle_atom_bytes,
         swizzle_xor_shift,
+        base_offset,
     })
 }
 
@@ -960,6 +975,12 @@ fn decode_raw_tcgen_packed_matrix_descriptor(
             || descriptor.leading_byte_offset % 128 != 0)
     {
         return Err(EngineError::message("absolute LDO requires an SM103/SM107 48B K-major row, 128B/16B swizzle and aligned second chunk"));
+    }
+    // PTX 9.7.18.3.1.2.1: absolute LDO requires a zero matrix base offset.
+    if absolute && descriptor.base_offset != 0 {
+        return Err(EngineError::message(
+            "absolute LDO requires a zero matrix base offset",
+        ));
     }
     descriptor.absolute_leading_address = absolute;
     Ok(descriptor)
@@ -1258,9 +1279,12 @@ fn raw_tcgen05_finish_shared_byte_offset(
         let byte_in_atom = unswizzled & (descriptor.swizzle_atom_bytes - 1);
         let atom_index = unswizzled >> atom_shift;
         let swizzle_mask = (1_usize << descriptor.swizzle_bits) - 1;
-        let swizzled_atom = atom_index
-            ^ ((atom_index & (swizzle_mask << descriptor.swizzle_xor_shift))
-                >> descriptor.swizzle_xor_shift);
+        // Row phase within the swizzle pattern: the absolute 128B-row bits,
+        // rebased by the descriptor's matrix base offset.
+        let row_phase = ((atom_index >> descriptor.swizzle_xor_shift)
+            .wrapping_sub(descriptor.base_offset))
+            & swizzle_mask;
+        let swizzled_atom = atom_index ^ row_phase;
         (swizzled_atom << atom_shift) | byte_in_atom
     };
     let swizzled_relative =
@@ -8017,6 +8041,7 @@ pub(crate) fn raw_tcgen05_mma_block_scale_mxf8f6f4(
 #[cfg(test)]
 mod tests {
     use super::{
+        decode_raw_tcgen_packed_matrix_descriptor,
         raw_tcgen05_cp_destination_lanes, raw_tcgen05_unpack_b6, RawMmaCellDtype,
         RawTcgenNarrowFormat,
     };
@@ -8150,6 +8175,7 @@ mod tests {
             swizzle_bits: 3,
             swizzle_atom_bytes: 16,
             swizzle_xor_shift: 3,
+            base_offset: 0,
         };
 
         assert_eq!(
@@ -9026,6 +9052,7 @@ mod tests {
             swizzle_bits: 2,
             swizzle_atom_bytes: 16,
             swizzle_xor_shift: 3,
+            base_offset: 0,
         };
 
         assert_eq!(
@@ -9056,6 +9083,63 @@ mod tests {
             raw_tcgen05_shared_byte_offset(&unified_source, crossing_descriptor, 0, 0, 2,).unwrap(),
             128
         );
+    }
+
+    fn base_offset_descriptor(layout_type: u64, base_offset: u64) -> u64 {
+        (256 >> 4) | (64 << 32) | (1 << 46) | (base_offset << 49) | (layout_type << 61)
+    }
+
+    #[test]
+    fn descriptor_base_offset_rebases_the_swizzle_row_phase() {
+        // 128B swizzle, pattern starting 512B into a 1024B period (base offset
+        // 4): the row at absolute 128B-row 4 is the pattern's row 0.
+        let decode =
+            |base| decode_raw_tcgen_matrix_descriptor(base_offset_descriptor(2, base)).unwrap();
+        assert_eq!(decode(4).base_offset, 4);
+        let source = RuntimeBuffer::Shared {
+            allocations: Arc::new(Vec::new()),
+            byte_offset: 0,
+            byte_len: 4096,
+            backing_byte_len: 4096,
+            virtual_base: 0,
+        };
+        let at = |descriptor: RawTcgenMatrixDescriptor, start: usize| {
+            let descriptor = RawTcgenMatrixDescriptor {
+                start_address: start,
+                ..descriptor
+            };
+            raw_tcgen05_shared_byte_offset(&source, descriptor, 0, 16, 2).unwrap()
+        };
+        // Zero offset keeps absolute-bit swizzling: row phase 4 at 512B.
+        assert_eq!(at(decode(0), 512), 512 + (1 ^ 4) * 16);
+        // Offset 4 makes the row at 512B phase 0: no XOR.
+        assert_eq!(at(decode(4), 512), 512 + 16);
+        // Row at 640B is pattern row 1.
+        assert_eq!(at(decode(4), 640), 640 + (1 ^ 1) * 16);
+        // Wraps modulo 8 rows: offset 4 at 0B is pattern row 4.
+        assert_eq!(at(decode(4), 0), (1 ^ 4) * 16);
+    }
+
+    #[test]
+    fn descriptor_base_offset_undefined_combinations_are_errors() {
+        // No-swizzle layout has no pattern to offset.
+        let err = decode_raw_tcgen_matrix_descriptor(base_offset_descriptor(0, 1)).unwrap_err();
+        assert!(format!("{err:?}").contains("base offset without swizzling"));
+        // Absolute LDO needs a zero base offset.
+        let bits = base_offset_descriptor(2, 1) | (1 << 52);
+        let err = decode_raw_tcgen_packed_matrix_descriptor(
+            bits,
+            RawTcgenMatrixDescriptorLayout::Sm107,
+            48,
+            false,
+        )
+        .unwrap_err();
+        assert!(format!("{err:?}").contains("absolute LDO"));
+        // Bit 48 stays reserved; the base-offset field is bits 49-51 only.
+        assert!(
+            decode_raw_tcgen_matrix_descriptor(base_offset_descriptor(2, 0) | (1 << 48)).is_err()
+        );
+        assert!(decode_raw_tcgen_matrix_descriptor(base_offset_descriptor(2, 7)).is_ok());
     }
 
     #[test]

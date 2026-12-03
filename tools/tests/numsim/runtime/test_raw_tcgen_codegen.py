@@ -1623,6 +1623,72 @@ def raw_tcgen_mma_tf32_m128_n16(
         _tmem_free(address, 32)
 
 
+
+@T.function
+def raw_tcgen_mma_tf32_m128_n16_base_offset(
+    a: T.Tensor((128, 8), "float32"),
+    b_physical: T.Tensor((2048,), "uint8"),
+    base_offset: T.int32,
+    output: T.Tensor((128, 16), "float32"),
+):
+    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=128))
+    warp = T.cuda.warp_id()
+    lane = T.cuda.lane_id()
+    shared_b = T.alloc_shared((2560,), "uint8")
+    address = T.alloc_shared((1,), "uint32")
+    word = T.alloc_local((1,), "uint32")
+    desc_i: T.uint32
+    desc_b: T.uint64
+
+    if warp == 0:
+        _tmem_alloc(address, 32)
+    T.cuda.cta_sync()
+    if warp == 0:
+        for copy_i in T.serial(64):
+            offset = lane + copy_i * 32
+            shared_b[512 + offset] = b_physical[offset]
+    for k in T.unroll(8):
+        _tmem_store(address, k, T.reinterpret(a[warp * 32 + lane, k], ty="uint32"))
+    T.cuda.cta_sync()
+
+    if warp == 0 and lane == 0:
+        T.cuda.tcgen05.encode_instr_descriptor(
+            T.address_of(desc_i),
+            d_dtype="float32",
+            a_dtype="tf32",
+            b_dtype="tf32",
+            M=128,
+            N=16,
+            K=8,
+            trans_a=False,
+            trans_b=False,
+            n_cta_groups=1,
+        )
+        T.cuda.tcgen05.encode_matrix_descriptor(
+            T.address_of(desc_b), T.address_of(shared_b[512]), ldo=0, sdo=64, swizzle=3
+        )
+        desc_b = T.bitwise_or(desc_b, T.Cast("uint64", base_offset) * T.uint64(1 << 49))
+        T.ptx["tcgen05.mma.cta_group::1.kind::tf32"](
+            T.uint32(16),
+            T.uint32(0),
+            desc_b,
+            desc_i,
+            T.uint32(0),
+            T.uint32(0),
+            T.uint32(0),
+            T.uint32(0),
+            T.ptx.pred(T.uint32(0)),
+        )
+    T.cuda.cta_sync()
+
+    row = T.meta_var(warp * 32 + lane)
+    for col in T.unroll(16):
+        _tmem_load(word, address, 16 + col)
+        output[row, col] = T.reinterpret(word[0], ty="float32")
+    T.cuda.cta_sync()
+    if warp == 0:
+        _tmem_free(address, 32)
+
 @T.function
 def raw_tcgen_mma_tf32_rejects_malformed_runtime_descriptor():
     T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=32))
@@ -4015,6 +4081,40 @@ def test_raw_tcgen_tf32_m128_n16_uses_regular_layout(tmp_path):
 
     expected = _tcgen_fma_matmul(_decode_tcgen_tf32_payload(a), _decode_tcgen_tf32_payload(b))
     np.testing.assert_array_equal(result.outputs["output"], expected)
+
+
+def _run_base_offset_tf32(tmp_path, base_offset):
+    # The 1 KiB swizzle pattern starts 512 B into the allocation (pattern phase 4), so a
+    # descriptor with matrix base offset 4 rebases the row phase to the pattern start.
+    row = np.arange(128, dtype=np.float32)[:, None]
+    k = np.arange(8, dtype=np.float32)[None, :]
+    col = np.arange(16, dtype=np.float32)[:, None]
+    a = ((row + 3 * k) % np.float32(5) - np.float32(2)) * np.float32(0.5)
+    b = (col % np.float32(5) - np.float32(2)) * np.float32(0.5) - k * np.float32(0.25)
+    b_bytes = np.ascontiguousarray(b, dtype=np.float32).view(np.uint8).reshape(16, 32)
+    module = numsim.transpile(raw_tcgen_mma_tf32_m128_n16_base_offset, cache_dir=tmp_path)
+    result = numsim.Engine().run(
+        module,
+        {
+            "a": np.ascontiguousarray(a, dtype=np.float32),
+            "b_physical": _kmajor_swizzle_physical(b_bytes, swizzle_len=3, sdo=1024),
+            "output": np.zeros((128, 16), dtype=np.float32),
+            "base_offset": base_offset,
+        },
+    )
+    expected = _tcgen_fma_matmul(_decode_tcgen_tf32_payload(a), _decode_tcgen_tf32_payload(b))
+    return result.outputs["output"], expected
+
+
+def test_raw_tcgen_matrix_base_offset_rebases_the_swizzle_phase(tmp_path):
+    actual, expected = _run_base_offset_tf32(tmp_path, 4)
+    np.testing.assert_array_equal(actual, expected)
+
+
+def test_raw_tcgen_matrix_base_offset_mismatch_changes_the_swizzle_phase(tmp_path):
+    # Positive control: a base offset that does not describe the data layout reads other bytes.
+    actual, expected = _run_base_offset_tf32(tmp_path, 0)
+    assert not np.array_equal(actual, expected)
 
 
 def test_raw_tcgen_descriptor_bits_are_validated_by_the_engine(tmp_path):
