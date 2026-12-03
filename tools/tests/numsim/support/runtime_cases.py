@@ -1392,9 +1392,11 @@ RUNTIME_CASES = (
     ),
     RuntimeCase(
         target_ids=(
+            "call:prim.exp2",
             "call:prim.fabs",
             "call:prim.log1p",
             "call:prim.sigmoid",
+            "call:prim.tanh",
         ),
         tests=("runtime/test_gate_intrinsics.py::test_gate_intrinsics_match_float32_semantics",),
     ),

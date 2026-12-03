@@ -2855,6 +2855,30 @@ pub fn exp(emitter: &mut Emitter, call: &Decoded) -> AResult<Option<RustValue>> 
         })
         .map(Some)
 }
+/// `exp2` (CUDA `exp2f`) and `tanh` (libdevice `tanhf`) are modeled with the
+/// host libm results, like `exp`/`log2`: no ulp or ftz emulation, no side effects.
+pub fn exp2(emitter: &mut Emitter, call: &Decoded) -> AResult<Option<RustValue>> {
+    let signature = signature(call.node, call.call)?;
+    check_signature(&signature, validate_fabs(emitter.ctx, &signature))?;
+
+    emitter
+        .with_call_expr(call.node, |emitter| {
+            let expr = call.node;
+            emitter.emit_unary_atom(expr, "exp2", "f32", ".exp2()")
+        })
+        .map(Some)
+}
+pub fn tanh(emitter: &mut Emitter, call: &Decoded) -> AResult<Option<RustValue>> {
+    let signature = signature(call.node, call.call)?;
+    check_signature(&signature, validate_fabs(emitter.ctx, &signature))?;
+
+    emitter
+        .with_call_expr(call.node, |emitter| {
+            let expr = call.node;
+            emitter.emit_unary_atom(expr, "tanh", "f32", ".tanh()")
+        })
+        .map(Some)
+}
 pub fn fabs(emitter: &mut Emitter, call: &Decoded) -> AResult<Option<RustValue>> {
     let signature = signature(call.node, call.call)?;
     check_signature(&signature, validate_fabs(emitter.ctx, &signature))?;

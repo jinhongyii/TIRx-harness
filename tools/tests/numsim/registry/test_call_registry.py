@@ -91,16 +91,18 @@ def test_registry_remains_closed_for_unregistered_calls():
 @pytest.mark.parametrize(
     "op_name",
     [
+        "prim.exp2",
         "prim.fabs",
         "prim.log1p",
         "prim.sigmoid",
+        "prim.tanh",
     ],
 )
 def test_registry_accepts_float32_gate_intrinsics(op_name: str):
     assert _accepted("float32", op_name, "T.float32(1)")
 
 
-@pytest.mark.parametrize("op_name", ["prim.fabs", "prim.log1p", "prim.sigmoid"])
+@pytest.mark.parametrize("op_name", ["prim.exp2", "prim.fabs", "prim.log1p", "prim.sigmoid", "prim.tanh"])
 def test_gate_intrinsics_reject_unmodeled_float64_forms(op_name: str):
     assert f"Call({op_name}(float64)->float64)" in _rejected("float64", op_name, "T.float64(1)")
 
