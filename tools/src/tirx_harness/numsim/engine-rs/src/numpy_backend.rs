@@ -127,13 +127,16 @@ pub fn f32_to_tf32(value: f32) -> f32 {
     f32::from_bits(bits.wrapping_add(0x0fff + tie) & 0xffff_e000)
 }
 
-/// Decode one finite E4M3FN payload into `f32`.
+/// Decode one E4M3FN payload into `f32`.
+///
+/// Both NaN payloads (`0x7f`, `0xff`) decode to a NaN that keeps the payload's
+/// sign bit, so [`decoded_float8_e4m3fn_to_bits`] can recover the exact byte.
 pub fn float8_e4m3fn_bits_to_f32(bits: u8) -> f32 {
     let sign = if bits & 0x80 != 0 { -1.0_f32 } else { 1.0_f32 };
     let exponent = ((bits >> 3) & 0x0f) as i32;
     let mantissa = (bits & 0x07) as f32;
     if exponent == 0x0f && bits & 0x07 == 0x07 {
-        return f32::NAN;
+        return f32::from_bits(0x7fc0_0000 | (u32::from(bits & 0x80) << 24));
     }
     let magnitude = if exponent == 0 {
         (mantissa / 8.0_f32) * 2.0_f32.powi(-6)
@@ -141,6 +144,19 @@ pub fn float8_e4m3fn_bits_to_f32(bits: u8) -> f32 {
         (1.0_f32 + mantissa / 8.0_f32) * 2.0_f32.powi(exponent - 7)
     };
     sign * magnitude
+}
+
+/// Recover the exact E4M3FN storage byte from a decoded value.
+///
+/// NumSim represents logical `float8_e4m3fn` scalars as `f32`, so every value
+/// loaded from or converted to E4M3FN storage is exactly representable. The
+/// numeric narrowing codec maps every NaN to `0x7f`, as `cvt` does; a `.b8`
+/// move treats the register as uninterpreted bits and must keep the NaN sign.
+pub fn decoded_float8_e4m3fn_to_bits(value: f32) -> u8 {
+    if value.is_nan() {
+        return 0x7f | ((value.to_bits() >> 24) & 0x80) as u8;
+    }
+    f32_to_float8_e4m3fn_bits(value)
 }
 
 /// Encode `f32` with round-to-nearest-even and finite saturation to E4M3FN.
@@ -726,6 +742,20 @@ mod codec_tests {
         for bits in 0_u16..=u16::MAX {
             assert_eq!(decoded_fp16_to_bits(fp16_bits_to_f32(bits)), bits);
             assert_eq!(decoded_bf16_to_bits(bf16_bits_to_f32(bits)), bits);
+        }
+    }
+
+    #[test]
+    fn decoded_float8_payloads_round_trip_all_bit_patterns() {
+        for bits in 0_u8..=u8::MAX {
+            assert_eq!(
+                decoded_float8_e4m3fn_to_bits(float8_e4m3fn_bits_to_f32(bits)),
+                bits
+            );
+            assert_eq!(
+                f32_to_float8_e8m0fnu_bits(float8_e8m0fnu_bits_to_f32(bits)),
+                bits
+            );
         }
     }
 

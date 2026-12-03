@@ -28,7 +28,7 @@ pub use crate::kernel_engine::WarpEngine;
 pub use crate::mask::{WarpMask, WARP_SIZE};
 pub use crate::memory::{AllocationId, GlobalMemory};
 pub use crate::numpy_backend::{
-    bf16_bits_to_f32, decoded_bf16_to_bits, decoded_fp16_to_bits, f32_to_bf16_bits,
+    bf16_bits_to_f32, decoded_bf16_to_bits, decoded_float8_e4m3fn_to_bits, decoded_fp16_to_bits, f32_to_bf16_bits,
     f32_to_float8_e4m3fn_bits, f32_to_float8_e8m0fnu_bits, f32_to_fp16_bits,
     float4_e2m1fn_bits_to_f32, float8_e4m3fn_bits_to_f32, float8_e8m0fnu_bits_to_f32,
     fp16_bits_to_f32,

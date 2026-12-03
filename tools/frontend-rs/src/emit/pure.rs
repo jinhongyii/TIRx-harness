@@ -852,6 +852,10 @@ impl<'a> Emitter<'a> {
             ("uint16", "bfloat16") => Some("bf16_bits_to_f32"),
             ("float16", "uint16") => Some("decoded_fp16_to_bits"),
             ("bfloat16", "uint16") => Some("decoded_bf16_to_bits"),
+            ("uint8", "float8_e4m3fn") => Some("float8_e4m3fn_bits_to_f32"),
+            ("uint8", "float8_e8m0fnu") => Some("float8_e8m0fnu_bits_to_f32"),
+            ("float8_e4m3fn", "uint8") => Some("decoded_float8_e4m3fn_to_bits"),
+            ("float8_e8m0fnu", "uint8") => Some("f32_to_float8_e8m0fnu_bits"),
             _ => None,
         };
         let result_type_for_atom = result_type.clone();
@@ -865,8 +869,11 @@ impl<'a> Emitter<'a> {
             },
             // Decoded storage bits are already in the target format; rounding again
             // would quiet signaling NaNs and corrupt a bit-preserving reinterpret.
-            matches!(target_dtype.as_str(), "float16" | "bfloat16")
-                .then_some(target_dtype.as_str()),
+            matches!(
+                target_dtype.as_str(),
+                "float16" | "bfloat16" | "float8_e4m3fn" | "float8_e8m0fnu"
+            )
+            .then_some(target_dtype.as_str()),
         )
     }
 

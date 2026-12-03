@@ -88,7 +88,13 @@ const EXTRACTABLE_VECTOR_DTYPES: &[&str] = &[
     "float32x4",
 ];
 
-const REINTERPRET_NUMERIC_DECODE_PAIRS: &[(&str, &str)] = &[("uint16", "float16")];
+const REINTERPRET_NUMERIC_DECODE_PAIRS: &[(&str, &str)] = &[
+    ("uint16", "float16"),
+    ("uint8", "float8_e4m3fn"),
+    ("uint8", "float8_e8m0fnu"),
+    ("float8_e4m3fn", "uint8"),
+    ("float8_e8m0fnu", "uint8"),
+];
 
 const SERIAL_LOOP_ANNOTATIONS: &[&str] = &["tirx.pragma_unroll", "tirx.disable_unroll"];
 pub const INTEGER_BINARY_NODE_KINDS: &[&str] = &[
