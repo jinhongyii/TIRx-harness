@@ -1138,7 +1138,9 @@ def compare(
 def _comparison_numeric_view(array: np.ndarray) -> np.ndarray | None:
     if array.dtype.kind in "biufc":
         return array
-    if array.dtype.name == "bfloat16":
+    if array.dtype.type.__module__ == "ml_dtypes":
+        # Every ml_dtypes float (bfloat16, FP8, FP6, FP4, ue8m0) widens exactly to float32, so
+        # NaN handling and tolerances follow the numeric rules instead of raw equality.
         return array.astype(np.float32)
     return None
 

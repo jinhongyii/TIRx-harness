@@ -147,6 +147,48 @@ def test_integer_comparison_is_exact_by_default(dtype):
     assert report.mismatches[0].index == (0,)
 
 
+_NAN_BYTES = {
+    "float8_e4m3fn": 0x7F,
+    "float8_e4m3": 0x7F,
+    "float8_e4m3b11fnuz": 0x80,
+    "float8_e4m3fnuz": 0x80,
+    "float8_e5m2": 0x7E,
+    "float8_e5m2fnuz": 0x80,
+    "float8_e8m0fnu": 0xFF,
+}
+
+
+@pytest.mark.parametrize("dtype_name", sorted(_NAN_BYTES))
+def test_low_precision_float_equal_nan_and_tolerance(dtype_name):
+    import ml_dtypes
+
+    dtype = getattr(ml_dtypes, dtype_name)
+    nan = np.array([_NAN_BYTES[dtype_name]], dtype=np.uint8).view(dtype)
+    assert np.isnan(nan.astype(np.float32)).all()
+    one = np.array([1.0], dtype=np.float32).astype(dtype)
+    actual = np.concatenate([nan, one])
+    expected = np.concatenate([nan, one])
+
+    def run(spec, expected=expected):
+        return numsim.compare(
+            numsim.NumSimResult({"out": actual}), {"out": expected}, tolerances={"out": spec}
+        )
+
+    assert run(numsim.ComparisonSpec(rtol=0.0, atol=0.0, equal_nan=True)).ok
+    report = run(numsim.ComparisonSpec(rtol=0.0, atol=0.0, equal_nan=False))
+    assert not report.ok and report.mismatches[0].index == (0,)
+    # A NaN never matches a finite value, even with equal_nan.
+    report = run(
+        numsim.ComparisonSpec(equal_nan=True), np.concatenate([one, one]).astype(dtype)
+    )
+    assert not report.ok and report.mismatches[0].index == (0,)
+    # Tolerances apply to finite low-precision values.
+    two = np.array([2.0], dtype=np.float32).astype(dtype)
+    near = np.concatenate([nan, two])
+    assert not run(numsim.ComparisonSpec(rtol=0.0, atol=0.0, equal_nan=True), near).ok
+    assert run(numsim.ComparisonSpec(rtol=0.0, atol=1.5, equal_nan=True), near).ok
+
+
 def test_comparison_decodes_declared_bfloat16_backing():
     values = np.array([1.0, -2.5], dtype=np.float32)
     bits = values.view(np.uint32)
