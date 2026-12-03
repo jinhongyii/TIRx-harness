@@ -846,12 +846,14 @@ def test_cuda_float_reductions_match_nan_and_signed_zero_bits(tmp_path):
     np.testing.assert_array_equal(
         result.outputs["output"],
         np.array(
-            [0x7FFFFFFF, 0x00000000, 0x80000000, 0x00000000, 0x00000000, 0x80000000, 0x80000000],
+            [0x7FFFFFFF, 0x00000000, 0x80000000, 0x00000000, 0x80000000, 0x00000000, 0x80000000],
             dtype=np.uint32,
         ),
     )
-    assert "cuda_f32_max" in module.rust_source
-    assert "cuda_f32_min" in module.rust_source
+    # TIRx Max/Min follow the CUDA codegen's NaN-preserving ternary: ties select the second
+    # operand, so the signed zero follows operand order (outputs 3-6).
+    assert "cuda_f32_nan_max" in module.rust_source
+    assert "cuda_f32_nan_min" in module.rust_source
 
 
 def test_address_of_lowers_to_integer_bits_before_program_use(tmp_path):

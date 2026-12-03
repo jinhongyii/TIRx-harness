@@ -298,6 +298,44 @@ pub fn cuda_reduce_bf16_min(lhs: f32, rhs: f32) -> f32 {
     cuda_round_bf16(if lhs < rhs { lhs } else { rhs })
 }
 
+/// TIRx `Max`/`Min` on floating point, as the CUDA codegen emits them
+/// (`codegen_cuda.cc`, `PrintMinMaxNanPreservingImpl`, float16/bfloat16/float32/float64):
+/// `((a > b) || (a != a)) ? a : b` and `((a < b) || (a != a)) ? a : b`.
+/// Either NaN operand yields NaN (the first operand's bits if it is NaN, else the second's)
+/// and equal operands, including `+0`/`-0`, select the second operand. This is not PTX
+/// `max.f32`/`min.f32` (see `cuda_f32_max`), which discards a single NaN.
+pub fn cuda_f32_nan_max(lhs: f32, rhs: f32) -> f32 {
+    if lhs > rhs || lhs.is_nan() {
+        lhs
+    } else {
+        rhs
+    }
+}
+
+pub fn cuda_f32_nan_min(lhs: f32, rhs: f32) -> f32 {
+    if lhs < rhs || lhs.is_nan() {
+        lhs
+    } else {
+        rhs
+    }
+}
+
+pub fn cuda_f64_nan_max(lhs: f64, rhs: f64) -> f64 {
+    if lhs > rhs || lhs.is_nan() {
+        lhs
+    } else {
+        rhs
+    }
+}
+
+pub fn cuda_f64_nan_min(lhs: f64, rhs: f64) -> f64 {
+    if lhs < rhs || lhs.is_nan() {
+        lhs
+    } else {
+        rhs
+    }
+}
+
 pub fn cuda_f32_max(lhs: f32, rhs: f32) -> f32 {
     match (lhs.is_nan(), rhs.is_nan()) {
         (true, true) => cuda_canonical_nan_f32(),
@@ -3181,6 +3219,35 @@ mod tests {
         assert_eq!(cuda_f64_min(0.0, -0.0).to_bits(), (-0.0_f64).to_bits());
         assert_eq!(cuda_f64_max(-0.0, -0.0).to_bits(), (-0.0_f64).to_bits());
         assert_eq!(cuda_f64_min(0.0, 0.0).to_bits(), 0.0_f64.to_bits());
+    }
+
+    #[test]
+    fn cuda_nan_preserving_minmax_matches_codegen_ternary() {
+        let nan_a = f32::from_bits(0x7fc0_0001);
+        let nan_b = f32::from_bits(0xffc0_0002);
+        let ops: [(fn(f32, f32) -> f32, &str); 2] =
+            [(cuda_f32_nan_max, "max"), (cuda_f32_nan_min, "min")];
+        for (op, name) in ops {
+            assert_eq!(op(1.0, nan_a).to_bits(), nan_a.to_bits(), "{name}(1, NaN)");
+            assert_eq!(op(nan_a, 1.0).to_bits(), nan_a.to_bits(), "{name}(NaN, 1)");
+            assert_eq!(op(nan_a, nan_b).to_bits(), nan_a.to_bits(), "{name}(NaN_a, NaN_b)");
+            assert_eq!(op(nan_b, nan_a).to_bits(), nan_b.to_bits(), "{name}(NaN_b, NaN_a)");
+        }
+        assert_eq!(cuda_f32_nan_max(1.0, 2.0), 2.0);
+        assert_eq!(cuda_f32_nan_max(2.0, 1.0), 2.0);
+        assert_eq!(cuda_f32_nan_min(1.0, 2.0), 1.0);
+        assert_eq!(cuda_f32_nan_min(2.0, 1.0), 1.0);
+        // Ties select the second operand, so signed zeros follow operand order.
+        assert_eq!(cuda_f32_nan_max(-0.0, 0.0).to_bits(), 0.0_f32.to_bits());
+        assert_eq!(cuda_f32_nan_max(0.0, -0.0).to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(cuda_f32_nan_min(-0.0, 0.0).to_bits(), 0.0_f32.to_bits());
+        assert_eq!(cuda_f32_nan_min(0.0, -0.0).to_bits(), (-0.0_f32).to_bits());
+
+        let nan64 = f64::from_bits(0x7ff8_0000_0000_0001);
+        assert_eq!(cuda_f64_nan_max(1.0, nan64).to_bits(), nan64.to_bits());
+        assert_eq!(cuda_f64_nan_min(nan64, 1.0).to_bits(), nan64.to_bits());
+        assert_eq!(cuda_f64_nan_max(0.0, -0.0).to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(cuda_f64_nan_min(-0.0, 0.0).to_bits(), 0.0_f64.to_bits());
     }
 
     #[test]

@@ -329,11 +329,15 @@ pub fn render_float_binary(kind: &str, lhs: &str, rhs: &str, rust_type: &str) ->
             };
             Ok(format!("({lhs}) {operator} ({rhs})"))
         }
-        Some("minmax") => Ok(if rust_type == "f32" {
-            format!("cuda_f32_{}({lhs}, {rhs})", semantics.rust_token)
-        } else {
-            format!("({lhs}).{}({rhs})", semantics.rust_token)
-        }),
+        Some("minmax") => match rust_type {
+            // float16/bfloat16 values are carried as f32. The CUDA codegen lowers these to a
+            // NaN-preserving ternary, not fmax/fmin or PTX max.f32.
+            "f32" | "f64" => Ok(format!(
+                "cuda_{rust_type}_nan_{}({lhs}, {rhs})",
+                semantics.rust_token
+            )),
+            _ => unsupported(format!("{kind} is not implemented for {rust_type}")),
+        },
         _ => unsupported(format!("{kind} currently requires an integer dtype")),
     }
 }
