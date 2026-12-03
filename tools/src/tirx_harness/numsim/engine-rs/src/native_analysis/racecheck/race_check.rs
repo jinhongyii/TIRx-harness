@@ -4486,6 +4486,17 @@ impl RaceCheckLaunchState {
         state: &mut RaceCheckState,
         work: &TcgenWorkSet,
     ) -> Result<Option<BarrierClockPayload>, EngineError> {
+        Ok(Self::complete_tcgen_work_set_split(state, work)?.0)
+    }
+
+    /// Complete `work`, also returning the part of its completion frontier that
+    /// comes from shared-A read tokens. A full commit completes those reads too,
+    /// and a later `.sync_restrict::shared::read::mma::a` commit still tracks
+    /// them, although by then no pending token is left for it to name.
+    fn complete_tcgen_work_set_split(
+        state: &mut RaceCheckState,
+        work: &TcgenWorkSet,
+    ) -> Result<(Option<BarrierClockPayload>, Option<BarrierClockPayload>), EngineError> {
         let mut active_tokens = Vec::with_capacity(work.tokens().len());
         for token in work.tokens() {
             let issue_operation = if let Some(active) = state.tcgen_work_tokens.get(token) {
@@ -4529,8 +4540,23 @@ impl RaceCheckLaunchState {
             .complete_async_actors(&active_tokens)
             .map_err(|error| EngineError::message(error.to_string()))?;
         let mut payload: Option<BarrierClockPayload> = None;
-        for completed_clock in completed_clocks {
+        let mut shared_a_payload: Option<BarrierClockPayload> = None;
+        for (token, completed_clock) in active_tokens.iter().zip(completed_clocks) {
             let completed = BarrierClockPayload::from_clock(completed_clock);
+            if work.kind() == TcgenWorkKind::Commit
+                && state
+                    .tcgen_work_tokens
+                    .get(token)
+                    .is_some_and(|active| active.kind == TcgenWorkKind::MmaSharedARead)
+            {
+                if let Some(payload) = &mut shared_a_payload {
+                    payload
+                        .merge(&completed)
+                        .map_err(|error| EngineError::message(error.to_string()))?;
+                } else {
+                    shared_a_payload = Some(completed.clone());
+                }
+            }
             if let Some(payload) = &mut payload {
                 payload
                     .merge(&completed)
@@ -4547,7 +4573,7 @@ impl RaceCheckLaunchState {
                     .expect("validated reviewed TCGEN load remains known until its wait");
             }
         }
-        Ok(payload)
+        Ok((payload, shared_a_payload))
     }
 
     fn after_effect(
@@ -5453,8 +5479,29 @@ impl RaceCheckLaunchState {
                 // Completion upgrades only the work selected by this commit;
                 // the immutable TCGEN payload is delivered when the deferred
                 // mbarrier arrival actually completes.
-                let completed_work = Self::complete_tcgen_work_set(&mut state, work)?;
+                let (completed_work, completed_shared_a) =
+                    Self::complete_tcgen_work_set_split(&mut state, work)?;
                 let frontier_key = tcgen_thread_pipeline_key(operation, cta_group);
+                // The full commit drained the shared-A read tokens, but a later
+                // restricted commit tracks those reads too; keep their share of
+                // the completion for it. Full completion itself is not recorded
+                // there: it would publish more than the A reads.
+                if let Some(completed_shared_a) = completed_shared_a {
+                    match state
+                        .tcgen_commit_frontiers
+                        .entry((frontier_key.clone(), TcgenWorkKind::MmaSharedARead))
+                    {
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            entry.insert(completed_shared_a);
+                        }
+                        std::collections::btree_map::Entry::Occupied(mut entry) => {
+                            entry
+                                .get_mut()
+                                .merge(&completed_shared_a)
+                                .map_err(|error| EngineError::message(error.to_string()))?;
+                        }
+                    }
+                }
                 if let Some(completion_frontier) = completed_work {
                     match state
                         .tcgen_commit_frontiers
