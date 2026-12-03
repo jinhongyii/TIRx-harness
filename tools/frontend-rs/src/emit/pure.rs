@@ -238,8 +238,8 @@ fn validate_cuda_mov_sreg(_ctx: &Ctx, s: &CallSignature) -> Result<bool, String>
         if !is_integer_dtype(&args[0]) || !args[1].is_empty() {
             return Err("bit width must be integer and register name must be static".into());
         }
-        if result != "int32" && result != "int64" {
-            return Err("result must be int32 or int64".into());
+        if !matches!(result, "int32" | "uint32" | "int64" | "uint64") {
+            return Err("result must be int32, uint32, int64, or uint64".into());
         }
         Ok(false)
     }
@@ -642,10 +642,13 @@ fn fetch_register_parts(signature: &CallSignature, args: &[ObjectRef]) -> AResul
             signature.render()
         ));
     };
+    // PTX special registers are unsigned (.u32/.u64); either signedness of the
+    // matching width reads the same bits.
     let expected_result = format!("int{bits}");
-    if signature.result_dtype != expected_result {
+    let expected_unsigned = format!("uint{bits}");
+    if signature.result_dtype != expected_result && signature.result_dtype != expected_unsigned {
         return unsupported(format!(
-            "Call({}): {bits}-bit fetch requires {expected_result} result",
+            "Call({}): {bits}-bit fetch requires {expected_result} or {expected_unsigned} result",
             signature.render()
         ));
     }
