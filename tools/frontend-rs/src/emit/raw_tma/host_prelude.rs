@@ -531,6 +531,17 @@ pub fn normalize(func: Function, tvm_version: FfiString) -> AResult<Function> {
             "host statements before tirx.device_entry contain no TensorMap allocation",
         );
     }
+    // An allocation that is never encoded and never referenced by the device
+    // body has no device-visible effect; drop it. One that is referenced stays
+    // missing and fails closed below.
+    let entry_nodes = crate::post_order_nodes(oref(statements[entry_index].clone()))?;
+    let (allocations, encodes): (Vec<_>, Vec<_>) = allocations
+        .into_iter()
+        .zip(encodes)
+        .filter(|(variable, call)| {
+            call.is_some() || entry_nodes.iter().any(|node| same(node, variable))
+        })
+        .unzip();
     let missing: Vec<_> = allocations
         .iter()
         .zip(&encodes)

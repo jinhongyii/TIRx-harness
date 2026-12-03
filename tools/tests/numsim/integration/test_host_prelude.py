@@ -92,6 +92,48 @@ def test_typed_tensor_maps_are_accepted_by_native_checkers(checker):
     ).require_clean()
 
 
+@T.function
+def unused_unencoded_tensor_map(output: T.Tensor((32,), "int32")):
+    tensor_map: T.let[T.Ptr(T.TensorMap())] = T.stack_alloca("tensormap", 1)
+    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=32))
+    output[T.cuda.lane_id()] = 0
+
+
+@T.function
+def used_unencoded_tensor_map(output: T.Tensor((32,), "int32")):
+    tensor_map: T.let[T.Ptr(T.TensorMap())] = T.stack_alloca("tensormap", 1)
+    T.device_entry(launch=T.cuda.LaunchConfig(grid=1, block=32))
+    lane = T.cuda.lane_id()
+    shared = T.alloc_shared((32,), "int32")
+    shared[lane] = lane
+    T.cuda.warp_sync()
+    T.ptx.fence.proxy.async_.shared__cta()
+    if lane == 0:
+        T.evaluate(
+            T.ptx["cp.async.bulk.tensor.1d.global.shared::cta.tile.bulk_group"](
+                T.address_of(tensor_map), 0, T.address_of(shared[0])
+            )
+        )
+        T.ptx.cp.async_.bulk.commit_group()
+        T.ptx.cp.async_.bulk.wait_group.read(0)
+
+
+@pytest.mark.parametrize("checker", [synccheck, racecheck])
+def test_unused_unencoded_tensor_map_does_not_block_native_checkers(checker):
+    checker(unused_unencoded_tensor_map, {"output": np.ones(32, dtype=np.int32)}).require_clean()
+
+
+def test_unused_unencoded_tensor_map_executes(tmp_path):
+    module = numsim.transpile(unused_unencoded_tensor_map, cache_dir=tmp_path)
+    result = numsim.Engine().run(module, {"output": np.ones(32, dtype=np.int32)})
+    np.testing.assert_array_equal(result.outputs["output"], np.zeros(32, dtype=np.int32))
+
+
+def test_used_unencoded_tensor_map_fails_closed(tmp_path):
+    with pytest.raises(UnsupportedTIRxError, match="host TensorMaps are not encoded"):
+        numsim.transpile(used_unencoded_tensor_map, cache_dir=tmp_path)
+
+
 def test_typed_tensor_map_modes_are_validated(tmp_path):
     with pytest.raises(UnsupportedTIRxError, match="swizzle enum value 99"):
         numsim.transpile(_typed_host_tensor_map_2d(swizzle=99), cache_dir=tmp_path)
