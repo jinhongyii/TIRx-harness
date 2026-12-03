@@ -592,3 +592,46 @@ def host_init(flag: T.Tensor((1,), "int32"), observed: T.Tensor((1,), "int32")):
     assert report.verdict == "clean", report.format()
     assert _incomplete_kinds(report) == []
     assert _kinds(report) == []
+
+
+def _tiled_vector_reduction(*, ctas: int, rounds: int):
+    """CTAs reduce-add 16-byte vectors over a buffer no wait ever names.
+
+    Every `red.v4` is a strong write too wide to poll, so the checker keeps
+    its span in case a wait later declares that word. The kept set is bounded;
+    it has to stay whole for a buffer larger than the bound, because adjacent
+    vectors tile the same bytes and add no new coverage.
+    """
+    words = ctas * rounds * 128 * 4
+    return (
+        tvm_tirx.script.from_source(
+            f"""
+@T.function
+def tiled(out: T.Tensor(({words},), "float32")):
+    T.device_entry(launch=T.cuda.LaunchConfig(grid={ctas}, block=128))
+    cta = T.cuda.block_idx("x")
+    tid = T.cuda.thread_idx("x")
+    for it in T.serial({rounds}):
+        base = ((it * {ctas} + cta) * 128 + tid) * 4
+        T.ptx.red.global_.v4.f32.add(
+            out.ptr_to([base]), T.float32(1), T.float32(1), T.float32(1), T.float32(1))
+""",
+            {"T": T},
+        ),
+        {"out": np.zeros(words, dtype=np.float32)},
+    )
+
+
+def test_a_large_tiled_vector_reduction_is_not_a_coverage_gap():
+    """Positive control for the bound on the unpollable-write set.
+
+    The set held one entry per distinct 16-byte span, so a vector reduction
+    over more than 16384 spans (256 KiB) overflowed it and every further
+    write reported `signal_write_not_recorded` with no wait in the kernel.
+    Merging adjacent spans keeps the set whole at a size independent of the
+    buffer. Revert the merge and this goes back to `incomplete`.
+    """
+    func, inputs = _tiled_vector_reduction(ctas=2, rounds=70)
+    report = racecheck(func, inputs)
+    assert report.verdict == "clean", report.format()
+    assert _incomplete_kinds(report) == []

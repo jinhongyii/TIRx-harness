@@ -4872,12 +4872,59 @@ const RACECHECK_MAX_RETAINED_FINDINGS: usize = 1 << 20;
 /// be indexed into; reaching this is reported, never silently absorbed.
 const RACECHECK_MAX_DECLARED_WORD_WRITES: usize = 1 << 16;
 
-/// How many distinct unpollable-width strong global write spans are kept.
+/// How many disjoint unpollable-width strong global write intervals are kept.
 ///
-/// These exist only to make a declared-word claim fail closed, and one span per
-/// static store site is enough for that; the cap bounds a kernel that writes a
-/// different wide span every iteration.
+/// These exist only to make a declared-word claim fail closed. Overlapping and
+/// touching spans are merged, so vector stores that tile a buffer cost one
+/// interval however many spans they write; the cap bounds a kernel that
+/// scatters wide writes over a very large number of separate regions.
 const RACECHECK_MAX_UNRECORDED_STRONG_WRITES: usize = 1 << 14;
+
+/// Add `span` to a set of disjoint byte intervals, merging every interval it
+/// overlaps or touches. The merged interval keeps the operation of its lowest
+/// interval. Returns false, leaving the set unchanged, when a new interval
+/// would exceed `cap`.
+fn insert_merged_write_interval(
+    intervals: &mut BTreeMap<(PhysicalAllocationId, usize), (usize, DynamicOpId)>,
+    span: PhysicalByteSpan,
+    operation: &DynamicOpId,
+    cap: usize,
+) -> bool {
+    let allocation = span.allocation();
+    let mut start = span.byte_offset();
+    let mut end = start + span.byte_len();
+    let mut merged_operation = operation.clone();
+    let mut absorbed: Vec<(PhysicalAllocationId, usize)> = Vec::new();
+    // Intervals are disjoint and ordered, so the only one that can start
+    // before `start` and reach it is the nearest predecessor.
+    if let Some((&(_, pred_start), (pred_end, pred_op))) = intervals
+        .range(..=(allocation, start))
+        .next_back()
+        .filter(|((alloc, _), (pred_end, _))| *alloc == allocation && *pred_end >= start)
+    {
+        start = pred_start;
+        end = end.max(*pred_end);
+        merged_operation = pred_op.clone();
+        absorbed.push((allocation, pred_start));
+    }
+    for (&(alloc, next_start), (next_end, _)) in intervals.range((allocation, start)..) {
+        if alloc != allocation || next_start > end {
+            break;
+        }
+        end = end.max(*next_end);
+        if !absorbed.contains(&(alloc, next_start)) {
+            absorbed.push((alloc, next_start));
+        }
+    }
+    if absorbed.is_empty() && intervals.len() >= cap {
+        return false;
+    }
+    for key in absorbed {
+        intervals.remove(&key);
+    }
+    intervals.insert((allocation, start), (end, merged_operation));
+    true
+}
 
 /// One side of a finding without its byte range.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -5076,10 +5123,12 @@ pub(crate) struct GlobalRaceShared {
     /// land on a word a wait declares; its value never reaches the word's
     /// history, so the wait would read an incomplete record. Keeping the spans
     /// lets a claim that overlaps one report incomplete rather than call a
-    /// published protocol unpublished. Deduplicated by span and capped, so this
-    /// does not grow with how long a kernel runs.
+    /// published protocol unpublished. Keyed by (allocation, start) with the
+    /// exclusive end and the first write's operation as the value; overlapping
+    /// and touching spans are merged and the count is capped, so this does not
+    /// grow with how long a kernel runs or how much memory it tiles.
     unrecorded_strong_writes:
-        Mutex<BTreeMap<(PhysicalAllocationId, usize, usize), DynamicOpId>>,
+        Mutex<BTreeMap<(PhysicalAllocationId, usize), (usize, DynamicOpId)>>,
     incomplete_reasons: Mutex<Vec<RaceCheckIncompleteReason>>,
     next_version: AtomicU64,
     async_registry: Arc<AsyncClockRegistry>,
@@ -5343,14 +5392,16 @@ impl GlobalRaceShared {
                 .unrecorded_strong_writes
                 .lock()
                 .expect("global racecheck unrecorded-write lock was poisoned");
-            let key = (span.allocation(), span.byte_offset(), span.byte_len());
-            if spans.len() >= RACECHECK_MAX_UNRECORDED_STRONG_WRITES && !spans.contains_key(&key) {
+            if !insert_merged_write_interval(
+                &mut spans,
+                span,
+                operation,
+                RACECHECK_MAX_UNRECORDED_STRONG_WRITES,
+            ) {
                 // Past the cap the set stops being the whole set, so a later
                 // claim could look clear when it is not. Report rather than
                 // drop it silently.
                 dropped = true;
-            } else {
-                spans.entry(key).or_insert_with(|| operation.clone());
             }
         }
         // The write may land on a word that was declared earlier in the run;
@@ -5376,11 +5427,11 @@ impl GlobalRaceShared {
             .lock()
             .expect("global racecheck unrecorded-write lock was poisoned")
             .iter()
-            .find(|((allocation, byte_offset, byte_len), _)| {
-                PhysicalByteSpan::new(*allocation, *byte_offset, *byte_len)
+            .find(|((allocation, start), (end, _))| {
+                PhysicalByteSpan::new(*allocation, *start, end - start)
                     .is_ok_and(|write| write.overlaps(span))
             })
-            .map(|(_, operation)| operation.clone())
+            .map(|(_, (_, operation))| operation.clone())
     }
 
     /// Note that a primitive claimed this word without accessing it.
@@ -10457,6 +10508,33 @@ impl GlobalRaceShared {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unrecorded_write_intervals_merge_adjacent_and_overlapping_spans() {
+        let op = |n: u64| DynamicOpId::new(0, 0, n, StaticOpId::new(n), Vec::new());
+        let span = |alloc: u64, off: usize, len: usize| {
+            PhysicalByteSpan::new(PhysicalAllocationId::new(alloc), off, len).unwrap()
+        };
+        let mut set = BTreeMap::new();
+        // Tile 0..16 * 1000 out of order: one interval, not a thousand.
+        for i in (1..1000).rev().step_by(2).chain((0..1000).step_by(2)) {
+            assert!(insert_merged_write_interval(&mut set, span(1, i * 16, 16), &op(i as u64), 600));
+        }
+        assert_eq!(set.len(), 1, "{set:?}");
+        let (end, _) = set.values().next().unwrap();
+        assert_eq!(*end, 16_000);
+        // A gap, another allocation and an overlap of the tail.
+        assert!(insert_merged_write_interval(&mut set, span(1, 16_100, 16), &op(7), 4));
+        assert!(insert_merged_write_interval(&mut set, span(2, 0, 16), &op(8), 4));
+        assert!(insert_merged_write_interval(&mut set, span(1, 15_990, 20), &op(9), 4));
+        assert_eq!(set.len(), 3, "{set:?}");
+        // At the cap a disjoint span is refused and the set is unchanged, but a
+        // span that merges is still accepted.
+        assert!(insert_merged_write_interval(&mut set, span(3, 0, 16), &op(10), 4));
+        assert!(!insert_merged_write_interval(&mut set, span(3, 64, 16), &op(11), 4));
+        assert!(insert_merged_write_interval(&mut set, span(3, 16, 16), &op(12), 4));
+        assert_eq!(set.len(), 4);
+    }
+
     use std::convert::Infallible;
 
     use super::*;
